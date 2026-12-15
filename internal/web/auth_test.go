@@ -311,7 +311,7 @@ func TestDBAuthLoginSessionsAndMemberships(t *testing.T) {
 			if p == nil || token == "" || p.CSRFToken == "" {
 				t.Fatalf("login principal/token/csrf empty: %+v token=%q", p, token)
 			}
-			if p.TenantID != store.SeedTenantA || p.TenantSlug != "demo-stay" || p.Role != "owner" || !p.IsPlatformAdmin {
+			if p.TenantID != store.SeedTenantA || p.TenantSlug != "harborlight-stays" || p.Role != "owner" || !p.IsPlatformAdmin {
 				t.Fatalf("principal = %+v, want tenant A owner platform admin", p)
 			}
 			got, err := e.auth.PrincipalForToken(e.ctx, token)
@@ -330,16 +330,16 @@ func TestDBAuthLoginSessionsAndMemberships(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(memberships) != 2 || memberships[0].TenantSlug != "demo-stay" || memberships[1].TenantSlug != "second-home" {
-				t.Fatalf("memberships = %+v, want demo-stay then second-home", memberships)
+			if len(memberships) != 2 || memberships[0].TenantSlug != "harborlight-stays" || memberships[1].TenantSlug != "alpine-ridge" {
+				t.Fatalf("memberships = %+v, want harborlight-stays then alpine-ridge", memberships)
 			}
 
 			membersA, err := e.auth.ListTenantMembers(e.ctx, store.SeedTenantA)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(membersA) != 2 {
-				t.Fatalf("tenant A members = %d, want 2 (%+v)", len(membersA), membersA)
+			if len(membersA) != 3 {
+				t.Fatalf("tenant A members = %d, want 3 (%+v)", len(membersA), membersA)
 			}
 			membersB, err := e.auth.ListTenantMembers(e.ctx, store.SeedTenantB)
 			if err != nil {
@@ -393,7 +393,7 @@ func TestDBAuthSwitchTenantAndRLS(t *testing.T) {
 			if err != nil {
 				t.Fatalf("switch: %v", err)
 			}
-			if switched.TenantID != store.SeedTenantB || switched.TenantSlug != "second-home" || switched.Role != "owner" {
+			if switched.TenantID != store.SeedTenantB || switched.TenantSlug != "alpine-ridge" || switched.Role != "owner" {
 				t.Fatalf("switched = %+v, want tenant B owner", switched)
 			}
 			if newToken == ownerToken || switched.CSRFToken == ownerP.CSRFToken || switched.CSRFToken == "" {
@@ -417,11 +417,11 @@ func TestDBAuthSwitchTenantAndRLS(t *testing.T) {
 				}
 				return n
 			}
-			if n := countProps(store.SeedTenantA); n != 1 {
-				t.Fatalf("tenant A properties = %d, want 1 (seeded)", n)
+			if n := countProps(store.SeedTenantA); n != 2 {
+				t.Fatalf("tenant A properties = %d, want 2 (seeded)", n)
 			}
-			if n := countProps(store.SeedTenantB); n != 0 {
-				t.Fatalf("tenant B properties = %d, want 0", n)
+			if n := countProps(store.SeedTenantB); n != 1 {
+				t.Fatalf("tenant B properties = %d, want 1 (seeded)", n)
 			}
 			var foreign int
 			err = store.WithTenantTx(e.ctx, e.pool, store.SeedTenantA, func(tx pgx.Tx) error {
