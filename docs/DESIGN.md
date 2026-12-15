@@ -1,6 +1,6 @@
 # ORYN Desk design
 
-Status: L0 foundation scaffold. Lanes L1 to L7 build on the frozen contracts below.
+Status: MVP implemented and deployed on Coolify staging (`https://oryn-desk.orpheusai.app`). See `docs/EVIDENCE.md` for verification evidence and `docs/DEPLOY.md` for operations.
 
 ## Scope
 
@@ -40,9 +40,10 @@ Contracts live in `interfaces.go`/`types.go` files; minimal stubs live in `stub.
 - `internal/sync`: `Service` (SyncIntegration, ReconcileAll), `SyncReport`. Note: the package name is `sync`, so import both this and stdlib `sync` with an alias where needed.
 - `internal/ai`: `Provider` (OpenAI-compatible), `Engine` (RunTurn, RunEval), `GuardrailResult`, tool types. The LLM never sets state directly; tools are allowlisted and executed server-side.
 - `internal/workflow`: `MessagingService`, `DraftService`, `ActionItemService`, `AutopilotService`, `AuditService`, `InboxService`, and dashboard view types.
-- `internal/web`: `Principal`, `PrincipalFromContext`/`WithPrincipal`, `AuthService`, `Server` (`/healthz`, internal `/metrics`, stubbed UI routes, Tabler/HTMX assets). HTMX 4 templates carry `hx-headers:inherited` on `<body>` and use `htmx:after:request` / `htmx:after:swap`.
+- `internal/web`: `Principal`, `PrincipalFromContext`/`WithPrincipal`, `AuthService`, `Server` (`/healthz`, internal `/metrics`, authenticated dashboard routes, CSRF middleware, Tabler/HTMX assets). HTMX 4 templates carry `hx-headers:inherited` on `<body>` and use `htmx:after:request` / `htmx:after:swap`.
+- `cmd/oryn-desk/wire.go`: shared service graph for both `serve` and `worker` (Mock PMS registry, knowledge, sync, AI engine with fake or OpenAI-compatible provider, messaging, drafts, actions, autopilot, audit, inbox, DB auth). The worker consumes all frozen job kinds and polls active integrations at `SYNC_POLL_INTERVAL`.
 
-## AI and safety policy (implemented by later lanes)
+## AI and safety policy
 
 - Facts come from code, property knowledge, and reservation data only. Door codes, Wi-Fi credentials, and access details are released only for confirmed reservations inside the configured pre-check-in window (`PropertyContext.AccessEligible`).
 - Hard escalation categories (`complaint`, `damage`, `refund`, `safety`, `access_problem`) are enforced in code, not only in prompts.
@@ -55,10 +56,11 @@ Real users with argon2id password hashes (`store.HashPassword`), server-side ses
 
 ## Deployment and operations
 
+- Coolify staging: project ORYN, environment production, service `oryn-desk` (`ckbpvhp8pqm6d2l98msmvzdk`) on `orp-rp-01`, domain `https://oryn-desk.orpheusai.app`, image `ghcr.io/wari-sul/oryn-desk:sha-41ad03c`. Live source Compose matches `deploy/compose.yml`.
 - Coolify Compose (`deploy/compose.yml`): build once, push to GHCR by git SHA in CI, run `migrate` as a one-shot, then `serve` and `worker` from the same image. `stop_grace_period: 90s` and json-file log rotation on both app services. Postgres is never published.
-- Runtime DB roles are non-superuser: `oryn_desk_owner` runs migrations, `oryn_desk_runtime` runs serve/worker (wired in `deploy/compose.yml` via `DATABASE_URL` / `MIGRATE_DATABASE_URL`); see `deploy/init-roles.sh` for the DBA bootstrap.
-- Backups: Coolify scheduled `pg_dump` of the Postgres volume/database; restore by replaying the dump into a fresh PG19/pgvector database, then running `migrate`. Drill this before relying on it.
-- `GET /healthz` on the app port; Docker `HEALTHCHECK` runs `oryn-desk healthcheck` (distroless has no shell). Metrics are served only on `METRICS_ADDR` (default `127.0.0.1:9090`), never publicly.
+- Runtime DB roles are non-superuser: `oryn_desk_owner` runs migrations, `oryn_desk_runtime` runs serve/worker (wired in `deploy/compose.yml` via `DATABASE_URL` for runtime and the migrate service's owner URL); the Compose inline `init_roles` config runs the same bootstrap as `deploy/init-roles.sh`. Runtime services do not receive owner credentials.
+- Backups: Coolify volume backup schedule enabled daily at 02:00 UTC on `postgres-data` with 7-day/7-copy local retention; restore drill runbook lives in `docs/DEPLOY.md`. S3 destination attach and drill execution remain P1 human actions.
+- `GET /healthz` on the app port; Docker `HEALTHCHECK` runs `oryn-desk healthcheck` (distroless has no shell). Metrics are served only on `METRICS_ADDR` (default `127.0.0.1:9090`), never publicly; `/metrics` on the public app port returns 404.
 
 ## Local development
 
