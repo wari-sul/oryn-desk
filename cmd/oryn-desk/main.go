@@ -18,6 +18,7 @@ import (
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/queue"
 	"github.com/wari-sul/oryn-desk/internal/store"
+	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
 	"github.com/wari-sul/oryn-desk/internal/web"
 )
 
@@ -65,8 +66,14 @@ func runServe(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
+	svc, err := buildServices(pool, cfg)
+	if err != nil {
+		return err
+	}
 	registry := events.DefaultRegistry()
-	srv, err := web.NewServer(web.Deps{Config: cfg, Pool: pool, Registry: registry})
+	deps := svc.Deps
+	deps.Registry = registry
+	srv, err := web.NewServer(deps)
 	if err != nil {
 		return err
 	}
@@ -93,8 +100,14 @@ func runWorker(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
+	svc, err := buildServices(pool, cfg)
+	if err != nil {
+		return err
+	}
 	registry := events.DefaultRegistry()
-	srv, err := web.NewServer(web.Deps{Config: cfg, Pool: pool, Registry: registry})
+	deps := svc.Deps
+	deps.Registry = registry
+	srv, err := web.NewServer(deps)
 	if err != nil {
 		return err
 	}
@@ -105,29 +118,35 @@ func runWorker(ctx context.Context) error {
 		}
 	}()
 	defer metrics.Close()
-	return runWorkerLoop(ctx, pool, cfg)
+	return runWorkerLoop(ctx, pool, cfg, svc)
 }
 
-// runWorkerLoop consumes all frozen job kinds with stub handlers (L4-L6
-// replace the handlers). Stub handlers return permanent errors so jobs
-// dead-letter instead of looping until lanes land.
-func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) error {
+func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, svc appServices) error {
 	consumer, err := queue.NewConsumer(pool, queue.Config{Worker: cfg.WorkerID})
 	if err != nil {
 		return err
 	}
-	handler := func(jobKind string) queue.Handler {
-		return func(_ context.Context, _ pgx.Tx, _ queue.Job) error {
-			return queue.Permanent(fmt.Errorf("job kind %s not implemented yet", jobKind))
-		}
+	handlers := map[string]queue.Handler{
+		events.JobSyncIntegration: svc.Messaging.HandleSyncIntegrationJob,
+		events.JobGenerateDraft:   svc.Messaging.HandleGenerateDraftJob,
+		events.JobSendMessage:     svc.Messaging.HandleSendMessageJob,
 	}
-	errCh := make(chan error, len(events.JobKinds))
+	errCh := make(chan error, len(events.JobKinds)+1)
 	for _, kind := range events.JobKinds {
 		k := kind
-		go func() { errCh <- consumer.Consume(ctx, k, handler(k)) }()
+		handler := handlers[k]
+		if handler == nil {
+			handler = func(_ context.Context, _ pgx.Tx, job queue.Job) error {
+				return queue.Permanent(fmt.Errorf("job kind %s not implemented", job.Kind))
+			}
+		}
+		go func(h queue.Handler) { errCh <- consumer.Consume(ctx, k, h) }(handler)
+	}
+	if cfg.SyncPollInterval > 0 && svc.Sync != nil {
+		go runSyncPoll(ctx, svc.Sync, cfg.SyncPollInterval)
 	}
 	var first error
-	for range events.JobKinds {
+	for i := 0; i < len(events.JobKinds); i++ {
 		if err := <-errCh; err != nil && first == nil {
 			first = err
 		}
@@ -136,6 +155,28 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config) e
 	defer cancel()
 	_ = consumer.Wait(waitCtx)
 	return first
+}
+
+func runSyncPoll(ctx context.Context, syncSvc interface {
+	ReconcileAll(context.Context) ([]syncsvc.SyncReport, error)
+}, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reports, err := syncSvc.ReconcileAll(ctx)
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("sync poll failed", "err", err)
+				continue
+			}
+			if len(reports) > 0 {
+				slog.Info("sync poll complete", "integrations", len(reports))
+			}
+		}
+	}
 }
 
 func runMigrate(ctx context.Context) error {

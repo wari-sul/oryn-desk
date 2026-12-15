@@ -204,8 +204,12 @@ CSRF="$(extract_csrf)"
 [ -n "$CSRF" ] || fail "no csrf_token on /sandbox"
 code="$(http_post_form "$BASE_URL/sandbox/eval" "csrf_token=$CSRF")"
 [ "$code" = "200" ] || fail "POST /sandbox/eval returned $code, want 200"
-grep -qi "eval" "$BODY" || fail "sandbox eval response missing eval results"
-pass "sandbox eval suite ran"
+grep -qi "offline eval suite" "$BODY" || fail "sandbox eval response missing eval results"
+grep -q ">Pass<" "$BODY" || fail "sandbox eval response has no passing cases"
+if grep -q ">Fail<" "$BODY"; then
+  fail "sandbox eval response contains failing cases"
+fi
+pass "sandbox eval suite passed"
 
 # 9. Logout, then verify authenticated pages are closed
 code="$(http_get "$BASE_URL/settings")"

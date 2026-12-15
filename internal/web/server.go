@@ -110,14 +110,10 @@ func NewServer(d Deps) (*Server, error) {
 	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginSubmit)
-	mux.HandleFunc("POST /logout", s.logout)
-	mux.HandleFunc("GET /inbox", s.stubPage)
-	mux.HandleFunc("GET /properties", s.stubPage)
-	mux.HandleFunc("GET /action-items", s.stubPage)
-	mux.HandleFunc("GET /settings", s.stubPage)
-	mux.HandleFunc("GET /sandbox", s.stubPage)
+	mux.Handle("POST /logout", RequireAuth(RequireCSRF(http.HandlerFunc(s.logout))))
+	mux.Handle("POST /switch-tenant", RequireAuth(RequireCSRF(http.HandlerFunc(s.HandleSwitchTenant))))
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
-	mux.HandleFunc("POST /webhooks/pms/mock", s.mockWebhook)
+	s.RegisterDashboardRoutes(mux, RequireAuth, RequireRole, RequireCSRF)
 	s.handler = s.recoverMiddleware(s.authMiddleware(mux))
 	return s, nil
 }
@@ -188,11 +184,12 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) home(w http.ResponseWriter, r *http.Request) {
-	if PrincipalFromContext(r.Context()) == nil {
+	p := PrincipalFromContext(r.Context())
+	if p == nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, "dashboard.html", pageData{Title: "Dashboard"})
+	s.renderDashboard(w, r, "dashboard.html", dashboardData{Title: "Dashboard", Principal: p})
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
@@ -212,7 +209,7 @@ func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
 		HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode,
-		MaxAge: 7 * 24 * 3600,
+		MaxAge: s.sessionMaxAge(),
 	})
 	_ = p
 	http.Redirect(w, r, "/", http.StatusSeeOther)

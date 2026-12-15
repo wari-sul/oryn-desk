@@ -1,0 +1,54 @@
+package main
+
+import (
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/config"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/pms"
+	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
+	"github.com/wari-sul/oryn-desk/internal/web"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
+)
+
+// appServices holds the shared service graph for serve and worker.
+type appServices struct {
+	web.Deps
+}
+
+func buildServices(pool *pgxpool.Pool, cfg config.Config) (appServices, error) {
+	registry := pms.NewRegistry(pms.NewMockAdapter())
+	knowledgeSvc := knowledge.NewService(pool)
+	syncSvc := syncsvc.NewService(pool, registry, knowledgeSvc)
+
+	var provider ai.Provider
+	model := cfg.LLMModel
+	if strings.TrimSpace(cfg.LLMAPIKey) == "" {
+		provider = ai.NewFakeProvider()
+		model = "fake"
+	} else {
+		provider = ai.NewOpenAIProvider(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, nil)
+	}
+	engine := ai.NewEngine(pool, provider, model)
+
+	messaging := workflow.NewMessagingService(pool, registry, knowledgeSvc, syncSvc, engine, cfg.MockWebhookSecret)
+	deps := web.Deps{
+		Config:    cfg,
+		Pool:      pool,
+		Auth:      web.NewDBAuthService(pool, 0),
+		PMS:       registry,
+		Knowledge: knowledgeSvc,
+		Sync:      syncSvc,
+		AI:        engine,
+		Messaging: messaging,
+		Drafts:    workflow.NewDraftService(pool),
+		Actions:   workflow.NewActionItemService(pool),
+		Autopilot: workflow.NewAutopilotService(pool),
+		Audit:     workflow.NewAuditService(pool),
+		Inbox:     workflow.NewInboxService(pool),
+	}
+	return appServices{Deps: deps}, nil
+}
