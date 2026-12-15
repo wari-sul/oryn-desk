@@ -27,8 +27,8 @@ import (
 )
 
 var (
-	tenantA = uuid.MustParse("a1111111-1111-4111-8111-111111111111")
-	tenantB = uuid.MustParse("b2222222-2222-4222-8222-222222222222")
+	msgTenantA = uuid.MustParse("a1111111-1111-4111-8111-111111111111")
+	msgTenantB = uuid.MustParse("b2222222-2222-4222-8222-222222222222")
 )
 
 type env struct {
@@ -52,7 +52,7 @@ func setupEnv(t *testing.T, owner storetest.Owner) env {
 	}
 	t.Cleanup(ownerPool.Close)
 	e := env{ctx: ctx, pool: pool, ownerPool: ownerPool}
-	for _, tenant := range []uuid.UUID{tenantA, tenantB} {
+	for _, tenant := range []uuid.UUID{msgTenantA, msgTenantB} {
 		err := pgx.BeginFunc(ctx, ownerPool, func(tx pgx.Tx) error {
 			if err := store.ScopeTenant(ctx, tx, tenant); err != nil {
 				return err
@@ -68,7 +68,7 @@ func setupEnv(t *testing.T, owner storetest.Owner) env {
 	return e
 }
 
-func eachOwner(t *testing.T, fn func(t *testing.T, e env)) {
+func msgEachOwner(t *testing.T, fn func(t *testing.T, e env)) {
 	t.Helper()
 	for _, o := range storetest.Owners() {
 		t.Run(string(o), func(t *testing.T) {
@@ -85,7 +85,7 @@ type seedOpts struct {
 	withConversation  bool
 }
 
-type seeded struct {
+type msgSeeded struct {
 	tenant       uuid.UUID
 	integration  uuid.UUID
 	property     uuid.UUID
@@ -96,9 +96,9 @@ type seeded struct {
 	thread       string
 }
 
-func seedGraph(t *testing.T, e env, tenant uuid.UUID, tag string, o seedOpts) seeded {
+func seedGraph(t *testing.T, e env, tenant uuid.UUID, tag string, o seedOpts) msgSeeded {
 	t.Helper()
-	s := seeded{
+	s := msgSeeded{
 		tenant:       tenant,
 		integration:  uuid.New(),
 		property:     uuid.New(),
@@ -543,8 +543,8 @@ func webhookPayload(account, thread, msgID, body string) []byte {
 }
 
 func TestWebhookInvalidSignatureRejected(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		s := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
 		adapter := &fakeAdapter{}
 		svc := newSvc(e.pool, adapter, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
 		payload := webhookPayload(s.account, "thread-new", "msg-1", "Hello there")
@@ -561,7 +561,7 @@ func TestWebhookInvalidSignatureRejected(t *testing.T) {
 			"conversations": `SELECT count(*) FROM conversations`,
 			"jobs":          `SELECT count(*) FROM jobs`,
 		} {
-			if n := countRows(t, e, tenantA, q); n != 0 {
+			if n := countRows(t, e, msgTenantA, q); n != 0 {
 				t.Errorf("%s = %d after bad signature, want 0", name, n)
 			}
 		}
@@ -573,15 +573,15 @@ func TestWebhookInvalidSignatureRejected(t *testing.T) {
 		if res.Duplicate || res.MessageID == uuid.Nil || res.ConversationID == uuid.Nil {
 			t.Fatalf("result = %+v, want new message and conversation", res)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages WHERE external_id = 'msg-1'`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE external_id = 'msg-1'`); n != 1 {
 			t.Errorf("messages = %d, want 1", n)
 		}
 	})
 }
 
 func TestWebhookDuplicateDedupes(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		s := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
 		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
 		payload := webhookPayload(s.account, "thread-dup", "msg-dup", "Same message")
 
@@ -602,21 +602,21 @@ func TestWebhookDuplicateDedupes(t *testing.T) {
 		if second.MessageID != first.MessageID || second.ConversationID != first.ConversationID {
 			t.Errorf("duplicate ids = %s/%s, want %s/%s", second.MessageID, second.ConversationID, first.MessageID, first.ConversationID)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages`); n != 1 {
 			t.Errorf("messages = %d, want 1", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM conversations`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM conversations`); n != 1 {
 			t.Errorf("conversations = %d, want 1", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobGenerateDraft); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobGenerateDraft); n != 1 {
 			t.Errorf("generate jobs = %d, want 1", n)
 		}
 	})
 }
 
 func TestWebhookRejectsPausedAndUnknown(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		s := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true, integrationStatus: "paused"})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true, integrationStatus: "paused"})
 		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
 
 		_, err := svc.HandleWebhook(e.ctx, "mock", "good", webhookPayload(s.account, "thread-p", "msg-p", "hi"))
@@ -627,36 +627,36 @@ func TestWebhookRejectsPausedAndUnknown(t *testing.T) {
 		if !errors.Is(err, workflow.ErrIntegrationNotFound) {
 			t.Fatalf("unknown err = %v, want ErrIntegrationNotFound", err)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages`); n != 0 {
 			t.Errorf("messages = %d, want 0", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM jobs`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs`); n != 0 {
 			t.Errorf("jobs = %d, want 0", n)
 		}
 	})
 }
 
 func TestIngestWebhookCreatesAndDedupes(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		a := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true})
-		b := seedGraph(t, e, tenantB, "b", seedOpts{withIntegration: false})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		a := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
+		b := seedGraph(t, e, msgTenantB, "b", seedOpts{withIntegration: false})
 		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
 
 		evA := pms.WebhookEvent{Provider: "mock", ExternalAccountID: a.account, ExternalThreadID: "thread-ingest", ExternalMessageID: "msg-ingest", Body: "Ingested", Language: "en", Author: "guest"}
-		if err := svc.IngestWebhook(e.ctx, tenantA, evA); err != nil {
+		if err := svc.IngestWebhook(e.ctx, msgTenantA, evA); err != nil {
 			t.Fatal(err)
 		}
-		if err := svc.IngestWebhook(e.ctx, tenantA, evA); err != nil {
+		if err := svc.IngestWebhook(e.ctx, msgTenantA, evA); err != nil {
 			t.Fatal(err)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages`); n != 1 {
 			t.Errorf("A messages = %d, want 1", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobGenerateDraft); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobGenerateDraft); n != 1 {
 			t.Errorf("A generate jobs = %d, want 1", n)
 		}
 		var convProperty, convIntegration pgtype.UUID
-		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
 			return tx.QueryRow(e.ctx, `SELECT property_id, integration_id FROM conversations WHERE external_thread_id = 'thread-ingest'`).
 				Scan(&convProperty, &convIntegration)
 		})
@@ -671,14 +671,14 @@ func TestIngestWebhookCreatesAndDedupes(t *testing.T) {
 		}
 
 		evB := pms.WebhookEvent{Provider: "mock", ExternalThreadID: "thread-b", ExternalMessageID: "msg-b", Body: "No integration", Language: "en", Author: "guest"}
-		if err := svc.IngestWebhook(e.ctx, tenantB, evB); err != nil {
+		if err := svc.IngestWebhook(e.ctx, msgTenantB, evB); err != nil {
 			t.Fatal(err)
 		}
-		if n := countRows(t, e, tenantB, `SELECT count(*) FROM messages`); n != 1 {
+		if n := countRows(t, e, msgTenantB, `SELECT count(*) FROM messages`); n != 1 {
 			t.Errorf("B messages = %d, want 1", n)
 		}
 		var bProperty pgtype.UUID
-		err = store.WithTenantTx(e.ctx, e.pool, tenantB, func(tx pgx.Tx) error {
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantB, func(tx pgx.Tx) error {
 			return tx.QueryRow(e.ctx, `SELECT property_id FROM conversations WHERE external_thread_id = 'thread-b'`).Scan(&bProperty)
 		})
 		if err != nil {
@@ -691,18 +691,18 @@ func TestIngestWebhookCreatesAndDedupes(t *testing.T) {
 }
 
 func TestSimulateThenGenerateDraft(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		s := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true, withConversation: true})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true, withConversation: true})
 		now := time.Now().UTC()
-		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
 			stmts := []struct {
 				sql  string
 				args []any
 			}{
 				{`INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status, created_at)
-				  VALUES ($1, $2, 'prior-1', 'inbound', 'guest', 'Earlier question', 'en', 'received', $3)`, []any{tenantA, s.conversation, now.Add(-2 * time.Minute)}},
+				  VALUES ($1, $2, 'prior-1', 'inbound', 'guest', 'Earlier question', 'en', 'received', $3)`, []any{msgTenantA, s.conversation, now.Add(-2 * time.Minute)}},
 				{`INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status, created_at)
-				  VALUES ($1, $2, 'prior-2', 'outbound', 'host', 'Earlier answer', 'en', 'sent', $3)`, []any{tenantA, s.conversation, now.Add(-time.Minute)}},
+				  VALUES ($1, $2, 'prior-2', 'outbound', 'host', 'Earlier answer', 'en', 'sent', $3)`, []any{msgTenantA, s.conversation, now.Add(-time.Minute)}},
 			}
 			for _, st := range stmts {
 				if _, err := tx.Exec(e.ctx, st.sql, st.args...); err != nil {
@@ -719,14 +719,14 @@ func TestSimulateThenGenerateDraft(t *testing.T) {
 		engine := &fakeAI{result: safeTurn("Check-in is at 15:00.")}
 		svc := newSvc(e.pool, &fakeAdapter{}, know, &fakeSync{}, engine)
 
-		msgID, err := svc.SimulateGuestMessage(e.ctx, tenantA, s.conversation, "What time is check-in?", "en")
+		msgID, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "What time is check-in?", "en")
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, payload := fetchJob(t, e, tenantA, events.JobGenerateDraft)
-		runGenerate(t, e, svc, tenantA, payload)
+		_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+		runGenerate(t, e, svc, msgTenantA, payload)
 
-		d := fetchDraft(t, e, tenantA)
+		d := fetchDraft(t, e, msgTenantA)
 		if d.status != "draft" || d.body != "Check-in is at 15:00." || d.model != "fake-model" ||
 			d.escalated || d.guardrail || d.createdBy != "ai" || d.language != "en" {
 			t.Fatalf("draft = %+v, want safe draft", d)
@@ -751,50 +751,50 @@ func TestSimulateThenGenerateDraft(t *testing.T) {
 		know.mu.Lock()
 		gotCalls, gotProp, gotRes, gotTenant := know.calls, know.lastProperty, know.lastReservation, know.lastTenant
 		know.mu.Unlock()
-		if gotCalls != 1 || gotTenant != tenantA || gotProp != s.property {
+		if gotCalls != 1 || gotTenant != msgTenantA || gotProp != s.property {
 			t.Errorf("knowledge calls=%d tenant=%s property=%s", gotCalls, gotTenant, gotProp)
 		}
 		if gotRes == nil || *gotRes != s.reservation {
 			t.Errorf("knowledge reservation = %v, want %s", gotRes, s.reservation)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound' AND author = 'ai'`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound' AND author = 'ai'`); n != 0 {
 			t.Errorf("ai outbound = %d, want 0 without autopilot", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
 			t.Errorf("send jobs = %d, want 0 without autopilot", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM action_items`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items`); n != 0 {
 			t.Errorf("action items = %d, want 0", n)
 		}
 	})
 }
 
-func autopilotSetup(t *testing.T, e env, engine *fakeAI, adapter *fakeAdapter) (*workflow.PGMessagingService, seeded, json.RawMessage) {
+func autopilotSetup(t *testing.T, e env, engine *fakeAI, adapter *fakeAdapter) (*workflow.PGMessagingService, msgSeeded, json.RawMessage) {
 	t.Helper()
-	s := seedGraph(t, e, tenantA, "a", seedOpts{autopilot: true, withIntegration: true, withConversation: true})
+	s := seedGraph(t, e, msgTenantA, "a", seedOpts{autopilot: true, withIntegration: true, withConversation: true})
 	svc := newSvc(e.pool, adapter, &fakeKnowledge{}, &fakeSync{}, engine)
-	if _, err := svc.SimulateGuestMessage(e.ctx, tenantA, s.conversation, "What time is check-in?", "en"); err != nil {
+	if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "What time is check-in?", "en"); err != nil {
 		t.Fatal(err)
 	}
-	_, payload := fetchJob(t, e, tenantA, events.JobGenerateDraft)
-	runGenerate(t, e, svc, tenantA, payload)
+	_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+	runGenerate(t, e, svc, msgTenantA, payload)
 	return svc, s, payload
 }
 
 func TestAutopilotSafeDraftSendsOnce(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
+	msgEachOwner(t, func(t *testing.T, e env) {
 		adapter := &fakeAdapter{}
 		engine := &fakeAI{result: safeTurn("Check-in is at 15:00.")}
 		svc, s, _ := autopilotSetup(t, e, engine, adapter)
 
-		d := fetchDraft(t, e, tenantA)
+		d := fetchDraft(t, e, msgTenantA)
 		if d.status != "approved" {
 			t.Fatalf("draft status = %q, want approved", d.status)
 		}
 		if !d.sentMessageID.Valid {
 			t.Fatal("draft sent_message_id is null")
 		}
-		out := fetchOutbound(t, e, tenantA)
+		out := fetchOutbound(t, e, msgTenantA)
 		if out.id != uuid.UUID(d.sentMessageID.Bytes) || out.status != "queued" || out.author != "ai" {
 			t.Fatalf("outbound = %+v, want queued ai message linked from draft", out)
 		}
@@ -802,10 +802,10 @@ func TestAutopilotSafeDraftSendsOnce(t *testing.T) {
 		if !out.idempotencyKey.Valid || out.idempotencyKey.String != wantKey {
 			t.Errorf("outbound idempotency = %v, want %s", out.idempotencyKey, wantKey)
 		}
-		jobID, sendPayload := fetchJob(t, e, tenantA, events.JobSendMessage)
+		jobID, sendPayload := fetchJob(t, e, msgTenantA, events.JobSendMessage)
 
 		c := newConsumer(t, e)
-		runSendUntil(t, e, c, svc.HandleSendMessageJob, tenantA, jobID, "done")
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
 
 		calls := adapter.calls()
 		if len(calls) != 1 {
@@ -814,16 +814,16 @@ func TestAutopilotSafeDraftSendsOnce(t *testing.T) {
 		if calls[0].Body != "Check-in is at 15:00." || calls[0].ExternalThreadID != s.thread || calls[0].IdempotencyKey != wantKey {
 			t.Errorf("send request = %+v", calls[0])
 		}
-		out = fetchOutbound(t, e, tenantA)
+		out = fetchOutbound(t, e, msgTenantA)
 		if out.status != "sent" || !out.externalID.Valid || out.externalID.String == "" || !out.sentAt.Valid {
 			t.Errorf("outbound after send = %+v, want sent with external id", out)
 		}
-		if d2 := fetchDraft(t, e, tenantA); d2.status != "sent" {
+		if d2 := fetchDraft(t, e, msgTenantA); d2.status != "sent" {
 			t.Errorf("draft after send = %q, want sent", d2.status)
 		}
 
-		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
-			return svc.HandleSendMessageJob(e.ctx, tx, queue.Job{TenantID: tenantA, Kind: events.JobSendMessage, Payload: sendPayload})
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			return svc.HandleSendMessageJob(e.ctx, tx, queue.Job{TenantID: msgTenantA, Kind: events.JobSendMessage, Payload: sendPayload})
 		})
 		if err != nil {
 			t.Fatalf("idempotent re-run: %v", err)
@@ -835,7 +835,7 @@ func TestAutopilotSafeDraftSendsOnce(t *testing.T) {
 }
 
 func TestAutopilotBlockedEscalated(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
+	msgEachOwner(t, func(t *testing.T, e env) {
 		engine := &fakeAI{result: ai.TurnResult{
 			DraftBody:          "I am sorry, escalating this.",
 			Model:              "fake-model",
@@ -846,27 +846,27 @@ func TestAutopilotBlockedEscalated(t *testing.T) {
 		svc, s, _ := autopilotSetup(t, e, engine, &fakeAdapter{})
 		_ = svc
 
-		d := fetchDraft(t, e, tenantA)
+		d := fetchDraft(t, e, msgTenantA)
 		if d.status != "draft" || !d.escalated || d.category != events.EscalationComplaint || !d.guardrail {
 			t.Fatalf("draft = %+v, want unapproved escalated draft", d)
 		}
-		if got := conversationStatus(t, e, tenantA, s.conversation); got != "escalated" {
+		if got := conversationStatus(t, e, msgTenantA, s.conversation); got != "escalated" {
 			t.Errorf("conversation status = %q, want escalated", got)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM action_items WHERE kind = 'escalated' AND priority = 'urgent'`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'escalated' AND priority = 'urgent'`); n != 1 {
 			t.Errorf("escalated urgent items = %d, want 1", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound'`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound'`); n != 0 {
 			t.Errorf("outbound = %d, want 0", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
 			t.Errorf("send jobs = %d, want 0", n)
 		}
 	})
 }
 
 func TestAutopilotBlockedGuardrail(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
+	msgEachOwner(t, func(t *testing.T, e env) {
 		engine := &fakeAI{result: ai.TurnResult{
 			DraftBody: "The price is 999.",
 			Model:     "fake-model",
@@ -874,28 +874,28 @@ func TestAutopilotBlockedGuardrail(t *testing.T) {
 		}}
 		_, s, _ := autopilotSetup(t, e, engine, &fakeAdapter{})
 
-		d := fetchDraft(t, e, tenantA)
+		d := fetchDraft(t, e, msgTenantA)
 		if d.status != "draft" || d.escalated || !d.guardrail {
 			t.Fatalf("draft = %+v, want unapproved guardrail draft", d)
 		}
-		if got := conversationStatus(t, e, tenantA, s.conversation); got != "open" {
+		if got := conversationStatus(t, e, msgTenantA, s.conversation); got != "open" {
 			t.Errorf("conversation status = %q, want open", got)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM action_items WHERE kind = 'guardrail_review' AND priority = 'high'`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'guardrail_review' AND priority = 'high'`); n != 1 {
 			t.Errorf("guardrail items = %d, want 1", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound'`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound'`); n != 0 {
 			t.Errorf("outbound = %d, want 0", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
 			t.Errorf("send jobs = %d, want 0", n)
 		}
 	})
 }
 
 func TestGenerateDraftEscalatedActionItemAlreadyCreated(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		s := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true, withConversation: true})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true, withConversation: true})
 		engine := &fakeAI{result: ai.TurnResult{
 			DraftBody: "Escalating.", Model: "fake-model", Escalated: true,
 			EscalationCategory: events.EscalationSafety,
@@ -914,23 +914,23 @@ func TestGenerateDraftEscalatedActionItemAlreadyCreated(t *testing.T) {
 			}
 		}
 		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, engine)
-		if _, err := svc.SimulateGuestMessage(e.ctx, tenantA, s.conversation, "Something unsafe happened", "en"); err != nil {
+		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "Something unsafe happened", "en"); err != nil {
 			t.Fatal(err)
 		}
-		_, payload := fetchJob(t, e, tenantA, events.JobGenerateDraft)
-		runGenerate(t, e, svc, tenantA, payload)
+		_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+		runGenerate(t, e, svc, msgTenantA, payload)
 
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM action_items WHERE kind = 'escalated'`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'escalated'`); n != 1 {
 			t.Errorf("escalated items = %d, want exactly 1", n)
 		}
 	})
 }
 
 func TestSendJobRateLimitSnoozesThenSucceeds(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
+	msgEachOwner(t, func(t *testing.T, e env) {
 		adapter := &fakeAdapter{}
 		svc, _, _ := autopilotSetup(t, e, &fakeAI{result: safeTurn("Check-in is at 15:00.")}, adapter)
-		jobID, _ := fetchJob(t, e, tenantA, events.JobSendMessage)
+		jobID, _ := fetchJob(t, e, msgTenantA, events.JobSendMessage)
 
 		adapter.setSendErr(fmt.Errorf("pms send: 429 too many requests: %w", workflow.ErrRateLimited))
 		c := newConsumer(t, e)
@@ -941,11 +941,11 @@ func TestSendJobRateLimitSnoozesThenSucceeds(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("RunOnce claimed %d, want 1", n)
 		}
-		status, attempts := jobState(t, e, tenantA, jobID)
+		status, attempts := jobState(t, e, msgTenantA, jobID)
 		if status != "queued" || attempts != 0 {
 			t.Errorf("after snooze status=%q attempts=%d, want queued/0", status, attempts)
 		}
-		if out := fetchOutbound(t, e, tenantA); out.status != "queued" {
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "queued" {
 			t.Errorf("outbound = %q, want queued", out.status)
 		}
 		if got := len(adapter.calls()); got != 1 {
@@ -953,44 +953,44 @@ func TestSendJobRateLimitSnoozesThenSucceeds(t *testing.T) {
 		}
 
 		adapter.setSendErr(nil)
-		expediteJob(t, e, tenantA, jobID)
-		runSendUntil(t, e, c, svc.HandleSendMessageJob, tenantA, jobID, "done")
+		expediteJob(t, e, msgTenantA, jobID)
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
 		if got := len(adapter.calls()); got != 2 {
 			t.Errorf("adapter calls after retry = %d, want 2", got)
 		}
-		if out := fetchOutbound(t, e, tenantA); out.status != "sent" {
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "sent" {
 			t.Errorf("outbound after retry = %q, want sent", out.status)
 		}
 	})
 }
 
 func TestSendJobPermanentDeadLetters(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
+	msgEachOwner(t, func(t *testing.T, e env) {
 		adapter := &fakeAdapter{}
 		svc, _, _ := autopilotSetup(t, e, &fakeAI{result: safeTurn("Check-in is at 15:00.")}, adapter)
-		jobID, _ := fetchJob(t, e, tenantA, events.JobSendMessage)
+		jobID, _ := fetchJob(t, e, msgTenantA, events.JobSendMessage)
 
 		adapter.setSendErr(fmt.Errorf("pms send: 400 bad request: %w", workflow.ErrPermanentSend))
 		c := newConsumer(t, e)
-		runSendUntil(t, e, c, svc.HandleSendMessageJob, tenantA, jobID, "dead")
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "dead")
 
 		if got := len(adapter.calls()); got != 1 {
 			t.Errorf("adapter calls = %d, want 1", got)
 		}
-		if out := fetchOutbound(t, e, tenantA); out.status != "queued" {
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "queued" {
 			t.Errorf("outbound = %q, want queued (not sent)", out.status)
 		}
-		if d := fetchDraft(t, e, tenantA); d.status != "approved" {
+		if d := fetchDraft(t, e, msgTenantA); d.status != "approved" {
 			t.Errorf("draft = %q, want approved (not sent)", d.status)
 		}
 	})
 }
 
 func TestSendJobTransientRetries(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
+	msgEachOwner(t, func(t *testing.T, e env) {
 		adapter := &fakeAdapter{}
 		svc, _, _ := autopilotSetup(t, e, &fakeAI{result: safeTurn("Check-in is at 15:00.")}, adapter)
-		jobID, _ := fetchJob(t, e, tenantA, events.JobSendMessage)
+		jobID, _ := fetchJob(t, e, msgTenantA, events.JobSendMessage)
 
 		adapter.setSendErr(errors.New("pms: connection reset by peer"))
 		c := newConsumer(t, e)
@@ -1001,7 +1001,7 @@ func TestSendJobTransientRetries(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("RunOnce claimed %d, want 1", n)
 		}
-		status, attempts := jobState(t, e, tenantA, jobID)
+		status, attempts := jobState(t, e, msgTenantA, jobID)
 		if status != "queued" || attempts != 1 {
 			t.Errorf("after transient status=%q attempts=%d, want queued/1", status, attempts)
 		}
@@ -1010,49 +1010,49 @@ func TestSendJobTransientRetries(t *testing.T) {
 		}
 
 		adapter.setSendErr(nil)
-		runSendUntil(t, e, c, svc.HandleSendMessageJob, tenantA, jobID, "done")
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
 		if got := len(adapter.calls()); got != 2 {
 			t.Errorf("adapter calls after retry = %d, want 2", got)
 		}
-		if out := fetchOutbound(t, e, tenantA); out.status != "sent" {
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "sent" {
 			t.Errorf("outbound after retry = %q, want sent", out.status)
 		}
 	})
 }
 
 func TestTenantIsolationMessaging(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		a := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true, withConversation: true})
-		b := seedGraph(t, e, tenantB, "b", seedOpts{withIntegration: true, withConversation: true})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		a := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true, withConversation: true})
+		b := seedGraph(t, e, msgTenantB, "b", seedOpts{withIntegration: true, withConversation: true})
 		engine := &fakeAI{result: safeTurn("hi")}
 		adapter := &fakeAdapter{}
 		svc := newSvc(e.pool, adapter, &fakeKnowledge{}, &fakeSync{}, engine)
 
-		_, err := svc.SimulateGuestMessage(e.ctx, tenantB, a.conversation, "cross tenant", "en")
+		_, err := svc.SimulateGuestMessage(e.ctx, msgTenantB, a.conversation, "cross tenant", "en")
 		if !errors.Is(err, workflow.ErrConversationNotFound) {
 			t.Fatalf("cross-tenant simulate err = %v, want ErrConversationNotFound", err)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages`); n != 0 {
 			t.Errorf("A messages = %d, want 0", n)
 		}
-		if n := countRows(t, e, tenantB, `SELECT count(*) FROM jobs`); n != 0 {
+		if n := countRows(t, e, msgTenantB, `SELECT count(*) FROM jobs`); n != 0 {
 			t.Errorf("B jobs = %d, want 0", n)
 		}
 
-		msgA, err := svc.SimulateGuestMessage(e.ctx, tenantA, a.conversation, "Hello A", "en")
+		msgA, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, a.conversation, "Hello A", "en")
 		if err != nil {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(map[string]any{
 			"conversation_id": a.conversation, "trigger_message_id": msgA,
 		})
-		err = store.WithTenantTx(e.ctx, e.pool, tenantB, func(tx pgx.Tx) error {
-			return svc.HandleGenerateDraftJob(e.ctx, tx, queue.Job{TenantID: tenantB, Kind: events.JobGenerateDraft, Payload: payload})
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantB, func(tx pgx.Tx) error {
+			return svc.HandleGenerateDraftJob(e.ctx, tx, queue.Job{TenantID: msgTenantB, Kind: events.JobGenerateDraft, Payload: payload})
 		})
 		if !queue.IsPermanent(err) {
 			t.Fatalf("cross-tenant generate err = %v, want permanent", err)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM drafts`); n != 0 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM drafts`); n != 0 {
 			t.Errorf("A drafts = %d, want 0", n)
 		}
 		if n := len(engine.recorded()); n != 0 {
@@ -1060,8 +1060,8 @@ func TestTenantIsolationMessaging(t *testing.T) {
 		}
 
 		sendPayload, _ := json.Marshal(map[string]any{"message_id": msgA})
-		err = store.WithTenantTx(e.ctx, e.pool, tenantB, func(tx pgx.Tx) error {
-			return svc.HandleSendMessageJob(e.ctx, tx, queue.Job{TenantID: tenantB, Kind: events.JobSendMessage, Payload: json.RawMessage(sendPayload)})
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantB, func(tx pgx.Tx) error {
+			return svc.HandleSendMessageJob(e.ctx, tx, queue.Job{TenantID: msgTenantB, Kind: events.JobSendMessage, Payload: json.RawMessage(sendPayload)})
 		})
 		if !queue.IsPermanent(err) {
 			t.Fatalf("cross-tenant send err = %v, want permanent", err)
@@ -1075,39 +1075,39 @@ func TestTenantIsolationMessaging(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = res
-		if n := countRows(t, e, tenantB, `SELECT count(*) FROM messages`); n != 1 {
+		if n := countRows(t, e, msgTenantB, `SELECT count(*) FROM messages`); n != 1 {
 			t.Errorf("B messages = %d, want 1", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM messages`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages`); n != 1 {
 			t.Errorf("A messages = %d, want 1 (only simulated)", n)
 		}
-		if n := countRows(t, e, tenantA, `SELECT count(*) FROM conversations`); n != 1 {
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM conversations`); n != 1 {
 			t.Errorf("A conversations = %d, want 1", n)
 		}
 	})
 }
 
 func TestHandleSyncIntegrationJob(t *testing.T) {
-	eachOwner(t, func(t *testing.T, e env) {
-		s := seedGraph(t, e, tenantA, "a", seedOpts{withIntegration: true})
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
 		syncFake := &fakeSync{}
 		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, syncFake, &fakeAI{result: safeTurn("hi")})
 		payload, _ := json.Marshal(map[string]any{"integration_id": s.integration})
-		job := queue.Job{TenantID: tenantA, Kind: events.JobSyncIntegration, Payload: payload}
+		job := queue.Job{TenantID: msgTenantA, Kind: events.JobSyncIntegration, Payload: payload}
 
-		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
 			return svc.HandleSyncIntegrationJob(e.ctx, tx, job)
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		calls := syncFake.recorded()
-		if len(calls) != 1 || calls[0].tenant != tenantA || calls[0].integration != s.integration {
+		if len(calls) != 1 || calls[0].tenant != msgTenantA || calls[0].integration != s.integration {
 			t.Fatalf("sync calls = %+v", calls)
 		}
 
 		syncFake.setErr(errors.New("sync boom"))
-		err = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
 			return svc.HandleSyncIntegrationJob(e.ctx, tx, job)
 		})
 		if err == nil || !strings.Contains(err.Error(), "sync boom") {

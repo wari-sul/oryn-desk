@@ -63,7 +63,7 @@ type generateDraftPayload struct {
 	MessageID        uuid.UUID `json:"message_id,omitempty"`
 }
 
-type sendMessagePayload struct {
+type msgSendPayload struct {
 	MessageID      uuid.UUID `json:"message_id"`
 	DraftID        uuid.UUID `json:"draft_id,omitempty"`
 	ConversationID uuid.UUID `json:"conversation_id,omitempty"`
@@ -515,7 +515,7 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 			job.TenantID, draftID, outboundID); err != nil {
 			return fmt.Errorf("workflow: link draft message: %w", err)
 		}
-		payload, err := json.Marshal(sendMessagePayload{
+		payload, err := json.Marshal(msgSendPayload{
 			MessageID:      outboundID,
 			DraftID:        draftID,
 			ConversationID: p.ConversationID,
@@ -560,7 +560,7 @@ func loadHistory(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.U
 }
 
 func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx, job queue.Job) error {
-	var p sendMessagePayload
+	var p msgSendPayload
 	if err := json.Unmarshal(job.Payload, &p); err != nil {
 		return queue.Permanent(fmt.Errorf("workflow: parse send job payload: %w", err))
 	}
