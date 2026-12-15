@@ -85,7 +85,7 @@ type PMSAdapter interface {
 	FetchGuests(ctx context.Context, cursor map[string]any) ([]PMSGuest, map[string]any, error)
 	FetchMessages(ctx context.Context, cursor map[string]any) ([]PMSMessage, map[string]any, error)
 	SendMessage(ctx context.Context, req SendMessageRequest) (SendMessageResponse, error)
-	VerifyWebhook(ctx context.Context, payload []byte, signature string) (bool, error)
+	VerifyWebhook(ctx context.Context, payload []byte, signature, secret string) (bool, error)
 	ParseWebhook(ctx context.Context, payload []byte) (WebhookEvent, error)
 }
 

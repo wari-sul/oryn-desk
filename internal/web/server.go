@@ -222,35 +222,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
 		_ = s.auth.Logout(r.Context(), c.Value)
 	}
-	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true})
+	http.SetCookie(w, &http.Cookie{
+		Name: sessionCookie, Value: "", Path: "/",
+		HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode,
+		MaxAge: -1,
+	})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
-}
-
-func (s *Server) stubPage(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, "stub.html", pageData{Title: "ORYN Desk", Body: stubBody(r.URL.Path)})
-}
-
-func stubBody(path string) string {
-	switch path {
-	case "/inbox":
-		return "Inbox (L6/L7)"
-	case "/properties":
-		return "Properties (L3/L7)"
-	case "/action-items":
-		return "Action items (L6/L7)"
-	case "/settings":
-		return "Settings (L1/L7)"
-	case "/sandbox":
-		return "Sandbox (L5/L7)"
-	default:
-		return "Coming in a later lane."
-	}
-}
-
-func (s *Server) mockWebhook(w http.ResponseWriter, _ *http.Request) {
-	if !s.cfg.MockPMSEnabled {
-		writeText(w, http.StatusNotFound, "not found\n")
-		return
-	}
-	writeText(w, http.StatusAccepted, "accepted\n")
 }

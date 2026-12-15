@@ -37,7 +37,7 @@ services:
       ORYN_DESK_OWNER_PASSWORD: ${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}
       ORYN_DESK_RUNTIME_PASSWORD: ${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - postgres-data:/var/lib/postgresql
       - ./init-roles.sh:/docker-entrypoint-initdb.d/00-init-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]

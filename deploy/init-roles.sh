@@ -28,4 +28,12 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oryn_desk_runtime') \g
 GRANT oryn_desk_app TO oryn_desk_owner;
 GRANT oryn_desk_system TO oryn_desk_owner;
 GRANT oryn_desk_app TO oryn_desk_runtime;
+
+-- The migrating owner must own the database and public schema to create
+-- objects in them (bootstrap superuser owns both by default).
+GRANT ALL ON SCHEMA public TO oryn_desk_owner;
+ALTER SCHEMA public OWNER TO oryn_desk_owner;
 EOSQL
+
+psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -c \
+  "ALTER DATABASE \"$POSTGRES_DB\" OWNER TO oryn_desk_owner"

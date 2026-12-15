@@ -13,8 +13,10 @@ import (
 // tools are allowlisted functions executed by the engine under tenant scope.
 
 type ChatMessage struct {
-	Role    string `json:"role"` // system|user|assistant|tool
-	Content string `json:"content"`
+	Role       string     `json:"role"` // system|user|assistant|tool
+	Content    string     `json:"content"`
+	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 }
 
 type ToolDef struct {

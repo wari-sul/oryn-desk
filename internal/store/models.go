@@ -60,7 +60,7 @@ type Property struct {
 	ID                    uuid.UUID       `json:"id"`
 	TenantID              uuid.UUID       `json:"tenant_id"`
 	IntegrationID         *uuid.UUID      `json:"integration_id,omitempty"`
-	ExternalID            string          `json:"external_id"`
+	ExternalID            *string         `json:"external_id,omitempty"`
 	Name                  string          `json:"name"`
 	Address               string          `json:"address"`
 	Timezone              string          `json:"timezone"`
@@ -93,7 +93,7 @@ type PropertyKnowledge struct {
 type Guest struct {
 	ID         uuid.UUID `json:"id"`
 	TenantID   uuid.UUID `json:"tenant_id"`
-	ExternalID string    `json:"external_id"`
+	ExternalID *string   `json:"external_id,omitempty"`
 	Name       string    `json:"name"`
 	Email      string    `json:"email"`
 	Phone      string    `json:"phone"`
@@ -107,7 +107,7 @@ type Reservation struct {
 	TenantID    uuid.UUID       `json:"tenant_id"`
 	PropertyID  uuid.UUID       `json:"property_id"`
 	GuestID     uuid.UUID       `json:"guest_id"`
-	ExternalID  string          `json:"external_id"`
+	ExternalID  *string         `json:"external_id,omitempty"`
 	Status      string          `json:"status"`
 	CheckIn     *time.Time      `json:"check_in,omitempty"`
 	CheckOut    *time.Time      `json:"check_out,omitempty"`

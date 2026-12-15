@@ -120,8 +120,10 @@ jobs:
           METRICS_ADDR=127.0.0.1:9091 WORKER_ID=smoke-worker /tmp/oryn-desk worker &
           WORKER_PID=$!
           trap 'kill $SERVE_PID $WORKER_PID 2>/dev/null || true' EXIT
-          for i in $(seq 1 30); do
+          attempts=0
+          while [ "$attempts" -lt 30 ]; do
             if curl -fs http://127.0.0.1:8080/healthz; then break; fi
+            attempts=$((attempts + 1))
             sleep 1
           done
           curl -fs http://127.0.0.1:8080/healthz
@@ -133,6 +135,7 @@ jobs:
           trap - EXIT
 
   image:
+    needs: [static, test, e2e-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

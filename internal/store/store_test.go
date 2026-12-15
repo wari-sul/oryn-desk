@@ -516,6 +516,32 @@ func TestSecurityDefinerFunctions(t *testing.T) {
 		if tid != tenantA {
 			t.Fatalf("resolve_integration tenant = %s, want %s", tid, tenantA)
 		}
+		// Active integrations list spans tenants (definer) and includes both.
+		arows, err := e.pool.Query(e.ctx, `SELECT tenant_id, external_account_id, status FROM desk_list_active_integrations('mock')`)
+		if err != nil {
+			t.Fatalf("list_active_integrations: %v", err)
+		}
+		activeTenants := map[uuid.UUID]bool{}
+		activeCount := 0
+		for arows.Next() {
+			var at uuid.UUID
+			var acct, st string
+			if err := arows.Scan(&at, &acct, &st); err != nil {
+				t.Fatal(err)
+			}
+			activeTenants[at] = true
+			activeCount++
+			if st != "active" || acct == "" {
+				t.Errorf("active integration = %q/%q, want active with account", acct, st)
+			}
+		}
+		arows.Close()
+		if err := arows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if activeCount != 2 || !activeTenants[tenantA] || !activeTenants[tenantB] {
+			t.Fatalf("list_active_integrations('mock') = %d rows tenants=%v, want 2 rows for A and B", activeCount, activeTenants)
+		}
 		// Tenant members sees only the current tenant.
 		scoped(t, e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
 			mrows, err := tx.Query(e.ctx, `SELECT email FROM desk_list_tenant_members()`)

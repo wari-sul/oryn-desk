@@ -25,7 +25,7 @@ func (s *StubAdapter) FetchMessages(context.Context, map[string]any) ([]PMSMessa
 func (s *StubAdapter) SendMessage(context.Context, SendMessageRequest) (SendMessageResponse, error) {
 	return SendMessageResponse{}, ErrNotImplemented
 }
-func (s *StubAdapter) VerifyWebhook(context.Context, []byte, string) (bool, error) {
+func (s *StubAdapter) VerifyWebhook(context.Context, []byte, string, string) (bool, error) {
 	return false, ErrNotImplemented
 }
 func (s *StubAdapter) ParseWebhook(context.Context, []byte) (WebhookEvent, error) {
