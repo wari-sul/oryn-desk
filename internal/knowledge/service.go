@@ -1,0 +1,235 @@
+package knowledge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/wari-sul/oryn-desk/internal/store"
+)
+
+// PGService is the Postgres-backed knowledge service.
+type PGService struct {
+	pool *pgxpool.Pool
+}
+
+var _ Service = (*PGService)(nil)
+
+// NewService returns a knowledge service backed by pool.
+func NewService(pool *pgxpool.Pool) *PGService {
+	return &PGService{pool: pool}
+}
+
+func (s *PGService) GetBundle(ctx context.Context, tenantID, propertyID uuid.UUID) (KnowledgeBundle, error) {
+	bundle := KnowledgeBundle{PropertyID: propertyID, Items: []StructuredKnowledge{}}
+	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		return loadBundle(ctx, tx, tenantID, propertyID, &bundle)
+	})
+	if err != nil {
+		return KnowledgeBundle{}, err
+	}
+	return bundle, nil
+}
+
+func loadBundle(ctx context.Context, tx pgx.Tx, tenantID, propertyID uuid.UUID, bundle *KnowledgeBundle) error {
+	rows, err := tx.Query(ctx, `
+		SELECT fields, free_text, source, updated_at
+		FROM property_knowledge
+		WHERE tenant_id = $1 AND property_id = $2
+		ORDER BY source, created_at, id`, tenantID, propertyID)
+	if err != nil {
+		return fmt.Errorf("knowledge: load bundle: %w", err)
+	}
+	defer rows.Close()
+	bundle.Items = bundle.Items[:0]
+	for rows.Next() {
+		var item StructuredKnowledge
+		if err := rows.Scan(&item.Fields, &item.FreeText, &item.Source, &item.UpdatedAt); err != nil {
+			return fmt.Errorf("knowledge: scan bundle row: %w", err)
+		}
+		bundle.Items = append(bundle.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("knowledge: load bundle: %w", err)
+	}
+	return nil
+}
+
+func (s *PGService) UpsertForm(ctx context.Context, tenantID, propertyID uuid.UUID, fields json.RawMessage, title string) error {
+	return s.upsert(ctx, tenantID, propertyID, "form", title, fields, "")
+}
+
+func (s *PGService) UpsertFreeText(ctx context.Context, tenantID, propertyID uuid.UUID, freeText, title string) error {
+	return s.upsert(ctx, tenantID, propertyID, "free_text", title, nil, freeText)
+}
+
+func (s *PGService) ImportFromPMS(ctx context.Context, tenantID, propertyID uuid.UUID, fields json.RawMessage) error {
+	return s.upsert(ctx, tenantID, propertyID, "pms_import", "", fields, "")
+}
+
+// property_knowledge has no unique key on (tenant, property, source), so
+// upsert is select-then-update-or-insert inside the tenant transaction.
+func (s *PGService) upsert(ctx context.Context, tenantID, propertyID uuid.UUID, source, title string, fields json.RawMessage, freeText string) error {
+	fieldsJSON := "{}"
+	if len(fields) > 0 {
+		fieldsJSON = string(fields)
+	}
+	return store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		var existing uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM property_knowledge
+			WHERE tenant_id = $1 AND property_id = $2 AND source = $3
+			ORDER BY created_at, id LIMIT 1`, tenantID, propertyID, source).Scan(&existing)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("knowledge: find %s row: %w", source, err)
+		}
+		if err == nil {
+			var execErr error
+			switch source {
+			case "form":
+				_, execErr = tx.Exec(ctx, `UPDATE property_knowledge SET title = $1, fields = $2::jsonb, updated_at = now() WHERE id = $3`, title, fieldsJSON, existing)
+			case "free_text":
+				_, execErr = tx.Exec(ctx, `UPDATE property_knowledge SET title = $1, free_text = $2, updated_at = now() WHERE id = $3`, title, freeText, existing)
+			default:
+				_, execErr = tx.Exec(ctx, `UPDATE property_knowledge SET fields = $1::jsonb, updated_at = now() WHERE id = $2`, fieldsJSON, existing)
+			}
+			if execErr != nil {
+				return fmt.Errorf("knowledge: update %s row: %w", source, execErr)
+			}
+			return nil
+		}
+		insertFields, insertFreeText := "{}", ""
+		if source != "free_text" {
+			insertFields = fieldsJSON
+		}
+		if source == "free_text" {
+			insertFreeText = freeText
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO property_knowledge (tenant_id, property_id, source, title, fields, free_text)
+			VALUES ($1, $2, $3, $4, $5::jsonb, $6)`, tenantID, propertyID, source, title, insertFields, insertFreeText); err != nil {
+			return fmt.Errorf("knowledge: insert %s row: %w", source, err)
+		}
+		return nil
+	})
+}
+
+func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uuid.UUID, reservationID *uuid.UUID, now time.Time) (PropertyContext, error) {
+	pc := PropertyContext{PropertyID: propertyID, ReservationID: reservationID}
+	var (
+		windowHours                            int
+		doorCode, wifiName, wifiPassword, inst string
+		resFound                               bool
+		resStatus                              string
+		checkIn, checkOut                      *time.Time
+	)
+	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			SELECT name, address, timezone, check_in_time, check_out_time,
+			       pre_checkin_window_hours, host_tone,
+			       wifi_name, wifi_password, door_code, access_instructions
+			FROM properties WHERE tenant_id = $1 AND id = $2`, tenantID, propertyID).
+			Scan(&pc.PropertyName, &pc.PropertyAddress, &pc.Timezone, &pc.CheckInTime, &pc.CheckOutTime,
+				&windowHours, &pc.HostTone, &wifiName, &wifiPassword, &doorCode, &inst)
+		if err != nil {
+			return fmt.Errorf("knowledge: load property: %w", err)
+		}
+		bundle := KnowledgeBundle{PropertyID: propertyID}
+		if err := loadBundle(ctx, tx, tenantID, propertyID, &bundle); err != nil {
+			return err
+		}
+		pc.Knowledge = bundle
+		if reservationID != nil {
+			var totalAmount string
+			err := tx.QueryRow(ctx, `
+				SELECT r.status, r.check_in, r.check_out, r.total_amount::text, r.currency, g.name, g.language
+				FROM reservations r
+				JOIN guests g ON g.tenant_id = r.tenant_id AND g.id = r.guest_id
+				WHERE r.tenant_id = $1 AND r.id = $2 AND r.property_id = $3`, tenantID, *reservationID, propertyID).
+				Scan(&resStatus, &checkIn, &checkOut, &totalAmount, &pc.Currency, &pc.GuestName, &pc.GuestLanguage)
+			if err == nil {
+				resFound = true
+				pc.ReservationStatus = resStatus
+				pc.CheckIn = checkIn
+				pc.CheckOut = checkOut
+				pc.TotalAmount = totalAmount
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("knowledge: load reservation: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return PropertyContext{}, err
+	}
+
+	// Access gate: code-enforced, never prompt-enforced. Access fields stay
+	// empty unless every check passes.
+	switch {
+	case reservationID == nil || !resFound:
+		pc.AccessDeniedReason = "no_reservation"
+	case resStatus != "confirmed" && resStatus != "checked_in":
+		pc.AccessDeniedReason = "reservation_not_confirmed"
+	case checkIn == nil || checkOut == nil || now.Before(checkIn.Add(-time.Duration(windowHours)*time.Hour)):
+		pc.AccessDeniedReason = "outside_pre_checkin_window"
+	case now.After(*checkOut):
+		pc.AccessDeniedReason = "after_checkout"
+	default:
+		pc.AccessEligible = true
+	}
+	if pc.AccessEligible {
+		pc.DoorCode = doorCode
+		pc.WifiName = wifiName
+		pc.WifiPassword = wifiPassword
+		pc.AccessInstructions = inst
+	}
+	pc.HouseRules = extractHouseRules(pc.Knowledge)
+	return pc, nil
+}
+
+func extractHouseRules(bundle KnowledgeBundle) string {
+	for _, item := range bundle.Items {
+		if len(item.Fields) == 0 {
+			continue
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(item.Fields, &obj); err != nil {
+			continue
+		}
+		for _, key := range []string{"house_rules", "houseRules", "rules"} {
+			raw, ok := obj[key]
+			if !ok {
+				continue
+			}
+			var s string
+			if err := json.Unmarshal(raw, &s); err == nil && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+			var list []string
+			if err := json.Unmarshal(raw, &list); err == nil && len(list) > 0 {
+				return strings.Join(list, "; ")
+			}
+		}
+	}
+	for _, item := range bundle.Items {
+		for _, line := range strings.Split(item.FreeText, "\n") {
+			lower := strings.ToLower(strings.TrimSpace(line))
+			if !strings.HasPrefix(lower, "house rules") {
+				continue
+			}
+			rest := strings.TrimSpace(line[len("house rules"):])
+			rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(rest, ":"), "-"))
+			if rest != "" {
+				return rest
+			}
+		}
+	}
+	return ""
+}
