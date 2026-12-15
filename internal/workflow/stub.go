@@ -16,6 +16,9 @@ var ErrNotImplemented = errors.New("workflow: not implemented (L4/L6)")
 
 type StubMessaging struct{}
 
+func (StubMessaging) HandleWebhook(context.Context, string, string, []byte) (IngestResult, error) {
+	return IngestResult{}, ErrNotImplemented
+}
 func (StubMessaging) IngestWebhook(context.Context, uuid.UUID, pms.WebhookEvent) error {
 	return ErrNotImplemented
 }
@@ -52,7 +55,13 @@ type StubActionItems struct{}
 func (StubActionItems) ListActionItems(context.Context, uuid.UUID, bool) ([]ActionItemView, error) {
 	return nil, ErrNotImplemented
 }
+func (StubActionItems) CreateActionItem(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *uuid.UUID, string, string, string, string) (uuid.UUID, error) {
+	return uuid.Nil, ErrNotImplemented
+}
 func (StubActionItems) ResolveActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	return ErrNotImplemented
+}
+func (StubActionItems) ReopenActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	return ErrNotImplemented
 }
 

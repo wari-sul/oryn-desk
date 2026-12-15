@@ -9,26 +9,53 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/ai"
 	"github.com/wari-sul/oryn-desk/internal/config"
 	"github.com/wari-sul/oryn-desk/internal/events"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/pms"
+	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
 
 // Server wires the dashboard, auth stub, healthz and static assets.
 // L1/L7 replace stub.go handlers and add pages without changing these routes.
 type Server struct {
-	cfg      config.Config
-	pool     *pgxpool.Pool
-	registry *events.Registry
-	auth     AuthService
-	tmpl     map[string]*template.Template
-	handler  http.Handler
+	cfg       config.Config
+	pool      *pgxpool.Pool
+	registry  *events.Registry
+	auth      AuthService
+	pms       pms.Registry
+	knowledge knowledge.Service
+	sync      syncsvc.Service
+	ai        ai.Engine
+	messaging workflow.MessagingService
+	drafts    workflow.DraftService
+	actions   workflow.ActionItemService
+	autopilot workflow.AutopilotService
+	audit     workflow.AuditService
+	inbox     workflow.InboxService
+	tmpl      map[string]*template.Template
+	handler   http.Handler
 }
 
+// Deps carries the server dependencies. Optional services default to stubs.
 type Deps struct {
 	Config   config.Config
 	Pool     *pgxpool.Pool
 	Registry *events.Registry
 	Auth     AuthService
+
+	PMS       pms.Registry
+	Knowledge knowledge.Service
+	Sync      syncsvc.Service
+	AI        ai.Engine
+	Messaging workflow.MessagingService
+	Drafts    workflow.DraftService
+	Actions   workflow.ActionItemService
+	Autopilot workflow.AutopilotService
+	Audit     workflow.AuditService
+	Inbox     workflow.InboxService
 }
 
 func NewServer(d Deps) (*Server, error) {
@@ -42,11 +69,44 @@ func NewServer(d Deps) (*Server, error) {
 	if d.Auth == nil {
 		d.Auth = StubAuth{}
 	}
-	s := &Server{cfg: d.Config, pool: d.Pool, registry: d.Registry, auth: d.Auth, tmpl: tmpl}
+	if d.PMS == nil {
+		d.PMS = pms.StubRegistry{}
+	}
+	if d.Knowledge == nil {
+		d.Knowledge = knowledge.StubService{}
+	}
+	if d.Sync == nil {
+		d.Sync = syncsvc.StubService{}
+	}
+	if d.AI == nil {
+		d.AI = ai.StubEngine{}
+	}
+	if d.Messaging == nil {
+		d.Messaging = workflow.StubMessaging{}
+	}
+	if d.Drafts == nil {
+		d.Drafts = workflow.StubDrafts{}
+	}
+	if d.Actions == nil {
+		d.Actions = workflow.StubActionItems{}
+	}
+	if d.Autopilot == nil {
+		d.Autopilot = workflow.StubAutopilot{}
+	}
+	if d.Audit == nil {
+		d.Audit = workflow.StubAudit{}
+	}
+	if d.Inbox == nil {
+		d.Inbox = workflow.StubInbox{}
+	}
+	s := &Server{
+		cfg: d.Config, pool: d.Pool, registry: d.Registry, auth: d.Auth,
+		pms: d.PMS, knowledge: d.Knowledge, sync: d.Sync, ai: d.AI,
+		messaging: d.Messaging, drafts: d.Drafts, actions: d.Actions,
+		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, tmpl: tmpl,
+	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeText(w, http.StatusOK, "ok\n")
-	})
+	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.HandleFunc("GET /{$}", s.home)
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginSubmit)
@@ -64,13 +124,24 @@ func NewServer(d Deps) (*Server, error) {
 
 func (s *Server) Handler() http.Handler { return s.handler }
 
+// healthz reports ok only when the database pool answers (when configured).
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	if s.pool != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.pool.Ping(ctx); err != nil {
+			writeText(w, http.StatusServiceUnavailable, "unavailable\n")
+			return
+		}
+	}
+	writeText(w, http.StatusOK, "ok\n")
+}
+
 // MetricsServer serves /metrics on the internal address only.
 func (s *Server) MetricsServer(addr string) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", s.registry.Handler())
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeText(w, http.StatusOK, "ok\n")
-	})
+	mux.HandleFunc("GET /healthz", s.healthz)
 	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
 

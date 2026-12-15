@@ -68,6 +68,7 @@ type Property struct {
 	CheckOutTime          string          `json:"check_out_time"`
 	PreCheckinWindowHours int32           `json:"pre_checkin_window_hours"`
 	AutopilotEnabled      bool            `json:"autopilot_enabled"`
+	HostTone              string          `json:"host_tone"`
 	WifiName              string          `json:"wifi_name"`
 	WifiPassword          string          `json:"-"`
 	DoorCode              string          `json:"-"`
@@ -149,19 +150,22 @@ type Message struct {
 }
 
 type Draft struct {
-	ID               uuid.UUID  `json:"id"`
-	TenantID         uuid.UUID  `json:"tenant_id"`
-	ConversationID   uuid.UUID  `json:"conversation_id"`
-	TriggerMessageID *uuid.UUID `json:"trigger_message_id,omitempty"`
-	Body             string     `json:"body"`
-	Model            string     `json:"model"`
-	Language         string     `json:"language"`
-	Status           string     `json:"status"`
-	CreatedBy        string     `json:"created_by"`
-	ApprovedByUserID *uuid.UUID `json:"approved_by_user_id,omitempty"`
-	SentMessageID    *uuid.UUID `json:"sent_message_id,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	ID                 uuid.UUID  `json:"id"`
+	TenantID           uuid.UUID  `json:"tenant_id"`
+	ConversationID     uuid.UUID  `json:"conversation_id"`
+	TriggerMessageID   *uuid.UUID `json:"trigger_message_id,omitempty"`
+	Body               string     `json:"body"`
+	Model              string     `json:"model"`
+	Language           string     `json:"language"`
+	Status             string     `json:"status"`
+	Escalated          bool       `json:"escalated"`
+	EscalationCategory string     `json:"escalation_category"`
+	GuardrailTripped   bool       `json:"guardrail_tripped"`
+	CreatedBy          string     `json:"created_by"`
+	ApprovedByUserID   *uuid.UUID `json:"approved_by_user_id,omitempty"`
+	SentMessageID      *uuid.UUID `json:"sent_message_id,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type ActionItem struct {
@@ -182,7 +186,8 @@ type ActionItem struct {
 type AITurn struct {
 	ID                 uuid.UUID       `json:"id"`
 	TenantID           uuid.UUID       `json:"tenant_id"`
-	ConversationID     uuid.UUID       `json:"conversation_id"`
+	ConversationID     *uuid.UUID      `json:"conversation_id,omitempty"`
+	Sandbox            bool            `json:"sandbox"`
 	TriggerMessageID   *uuid.UUID      `json:"trigger_message_id,omitempty"`
 	Request            json.RawMessage `json:"request"`
 	Response           json.RawMessage `json:"response"`

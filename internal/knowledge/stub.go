@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -24,6 +25,6 @@ func (StubService) UpsertFreeText(context.Context, uuid.UUID, uuid.UUID, string,
 func (StubService) ImportFromPMS(context.Context, uuid.UUID, uuid.UUID, json.RawMessage) error {
 	return ErrNotImplemented
 }
-func (StubService) AssembleContext(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) (PropertyContext, error) {
+func (StubService) AssembleContext(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, time.Time) (PropertyContext, error) {
 	return PropertyContext{}, ErrNotImplemented
 }

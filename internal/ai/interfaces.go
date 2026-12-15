@@ -63,11 +63,15 @@ type TurnRequest struct {
 	TriggerMessageID uuid.UUID
 	GuestMessage     string
 	GuestLanguage    string
+	HostTone         string
+	History          []ChatMessage
+	Sandbox          bool
 	Context          knowledge.PropertyContext
 }
 
 type TurnResult struct {
 	DraftBody          string
+	ToolCalls          []ToolCall
 	Model              string
 	Guardrail          GuardrailResult
 	Escalated          bool

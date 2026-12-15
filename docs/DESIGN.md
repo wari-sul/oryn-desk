@@ -25,7 +25,7 @@ Tables: `tenants`, `users` (non-tenant, zero app grants), `memberships`, `sessio
 
 Cross-tenant access goes only through seven narrow SECURITY DEFINER functions owned by `oryn_desk_system` (`BYPASSRLS`, pinned `search_path`, EXECUTE revoked from PUBLIC): auth user/membership/session lookup, tenant member listing, integration resolution and active listing, and job claiming.
 
-Roles: `oryn_desk_app` (NOLOGIN NOSUPERUSER NOBYPASSRLS, all app queries run as it via SET ROLE) and `oryn_desk_system` (NOLOGIN NOSUPERUSER BYPASSRLS, definer owner). The vector extension is created in `deploy/init-roles.sql` (superuser bootstrap), never in migrations, so migrations run cleanly as a non-superuser owner.
+Roles: `oryn_desk_app` (NOLOGIN NOSUPERUSER NOBYPASSRLS, all app queries run as it via SET ROLE) and `oryn_desk_system` (NOLOGIN NOSUPERUSER BYPASSRLS, definer owner). Login roles: `oryn_desk_owner` (NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB, member of app and system, used by the one-shot `migrate` service via `MIGRATE_DATABASE_URL`) and `oryn_desk_runtime` (member of app only, used by `serve` and `worker`). The vector extension and all four roles are created by `deploy/init-roles.sh` at first Postgres init (superuser bootstrap; passwords from `ORYN_DESK_OWNER_PASSWORD` / `ORYN_DESK_RUNTIME_PASSWORD` env, placeholder defaults must be changed), never in migrations, so migrations run cleanly as a non-superuser owner. Changing a role password after first init requires `ALTER ROLE ... PASSWORD` on the live database; the init script does not rerun.
 
 ## Frozen interfaces (L0)
 
@@ -52,7 +52,7 @@ Real users with argon2id password hashes (`store.HashPassword`), server-side ses
 ## Deployment and operations
 
 - Coolify Compose (`deploy/compose.yml`): build once, push to GHCR by git SHA in CI, run `migrate` as a one-shot, then `serve` and `worker` from the same image. `stop_grace_period: 90s` and json-file log rotation on both app services. Postgres is never published.
-- Runtime DB role is the non-superuser owner model; see `deploy/init-roles.sql` for the DBA bootstrap (vector extension plus pre-created roles).
+- Runtime DB roles are non-superuser: `oryn_desk_owner` runs migrations, `oryn_desk_runtime` runs serve/worker (wired in `deploy/compose.yml` via `DATABASE_URL` / `MIGRATE_DATABASE_URL`); see `deploy/init-roles.sh` for the DBA bootstrap.
 - Backups: Coolify scheduled `pg_dump` of the Postgres volume/database; restore by replaying the dump into a fresh PG19/pgvector database, then running `migrate`. Drill this before relying on it.
 - `GET /healthz` on the app port; Docker `HEALTHCHECK` runs `oryn-desk healthcheck` (distroless has no shell). Metrics are served only on `METRICS_ADDR` (default `127.0.0.1:9090`), never publicly.
 

@@ -20,24 +20,24 @@ type Principal struct {
 	CSRFToken       string
 }
 
+// MembershipInfo is one tenant membership of a user.
+type MembershipInfo struct {
+	TenantID   uuid.UUID
+	TenantName string
+	TenantSlug string
+	Role       string
+}
+
 // AuthService is implemented by L1 (internal/web/auth*).
 type AuthService interface {
 	Login(ctx context.Context, email, password string) (*Principal, string, error)
 	PrincipalForToken(ctx context.Context, rawToken string) (*Principal, error)
 	Logout(ctx context.Context, rawToken string) error
+	ListMemberships(ctx context.Context, userID uuid.UUID) ([]MembershipInfo, error)
+	SwitchTenant(ctx context.Context, rawToken string, targetTenantID uuid.UUID) (*Principal, string, error)
 }
 
 var ErrNotImplemented = errors.New("web: auth not implemented (L1)")
-
-type StubAuth struct{}
-
-func (StubAuth) Login(context.Context, string, string) (*Principal, string, error) {
-	return nil, "", ErrNotImplemented
-}
-func (StubAuth) PrincipalForToken(context.Context, string) (*Principal, error) {
-	return nil, ErrNotImplemented
-}
-func (StubAuth) Logout(context.Context, string) error { return ErrNotImplemented }
 
 type principalCtxKey struct{}
 

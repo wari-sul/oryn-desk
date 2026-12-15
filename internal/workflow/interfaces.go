@@ -27,15 +27,17 @@ type MessageView struct {
 }
 
 type DraftView struct {
-	ID             uuid.UUID
-	ConversationID uuid.UUID
-	Status         string
-	Body           string
-	Model          string
-	CreatedBy      string
-	Escalated      bool
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                 uuid.UUID
+	ConversationID     uuid.UUID
+	Status             string
+	Body               string
+	Model              string
+	CreatedBy          string
+	Escalated          bool
+	EscalationCategory string
+	GuardrailTripped   bool
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 type ConversationSummary struct {
@@ -50,20 +52,29 @@ type ConversationSummary struct {
 }
 
 type ConversationDetail struct {
-	Conversation ConversationSummary
-	Messages     []MessageView
-	Drafts       []DraftView
-	Actions      []ActionItemView
+	Conversation      ConversationSummary
+	PropertyID        uuid.UUID
+	ReservationID     *uuid.UUID
+	ReservationStatus string
+	CheckIn           *time.Time
+	CheckOut          *time.Time
+	AutopilotEnabled  bool
+	Messages          []MessageView
+	Drafts            []DraftView
+	Actions           []ActionItemView
 }
 
 type ActionItemView struct {
-	ID        uuid.UUID
-	Kind      string
-	Title     string
-	Details   string
-	Priority  string
-	Status    string
-	CreatedAt time.Time
+	ID             uuid.UUID
+	ConversationID *uuid.UUID
+	PropertyID     *uuid.UUID
+	PropertyName   string
+	Kind           string
+	Title          string
+	Details        string
+	Priority       string
+	Status         string
+	CreatedAt      time.Time
 }
 
 type AuditEntryView struct {
@@ -75,8 +86,16 @@ type AuditEntryView struct {
 	CreatedAt   time.Time
 }
 
+// IngestResult reports the outcome of a webhook ingest.
+type IngestResult struct {
+	MessageID      uuid.UUID
+	ConversationID uuid.UUID
+	Duplicate      bool
+}
+
 // MessagingService ingests inbound messages and runs queue jobs.
 type MessagingService interface {
+	HandleWebhook(ctx context.Context, provider, signature string, payload []byte) (IngestResult, error)
 	IngestWebhook(ctx context.Context, tenantID uuid.UUID, ev pms.WebhookEvent) error
 	SimulateGuestMessage(ctx context.Context, tenantID, conversationID uuid.UUID, body, language string) (uuid.UUID, error)
 	HandleGenerateDraftJob(ctx context.Context, tx pgx.Tx, job queue.Job) error
@@ -92,10 +111,12 @@ type DraftService interface {
 	RejectDraft(ctx context.Context, tenantID, draftID, actorUserID uuid.UUID) error
 }
 
-// ActionItemService lists and resolves action items.
+// ActionItemService lists, creates, resolves, and reopens action items.
 type ActionItemService interface {
 	ListActionItems(ctx context.Context, tenantID uuid.UUID, openOnly bool) ([]ActionItemView, error)
+	CreateActionItem(ctx context.Context, tenantID, propertyID uuid.UUID, conversationID, reservationID *uuid.UUID, kind, title, details, priority string) (uuid.UUID, error)
 	ResolveActionItem(ctx context.Context, tenantID, id, actorUserID uuid.UUID) error
+	ReopenActionItem(ctx context.Context, tenantID, id, actorUserID uuid.UUID) error
 }
 
 // AutopilotService toggles per-property autopilot.

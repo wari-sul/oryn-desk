@@ -478,15 +478,20 @@ func TestSecurityDefinerFunctions(t *testing.T) {
 		if email != "ua@example.com" {
 			t.Fatalf("lookup_user email = %q", email)
 		}
-		// Session lookup enforces expiry.
-		var role string
+		// Session lookup enforces expiry and returns Principal-ready fields.
+		var sessID, sessTenant, sessUser uuid.UUID
+		var tenantName, tenantSlug, userEmail, userName, role, csrf string
 		var exp time.Time
-		err = e.pool.QueryRow(e.ctx, `SELECT role, expires_at FROM desk_auth_lookup_session('tok-a')`).Scan(&role, &exp)
+		err = e.pool.QueryRow(e.ctx, `SELECT session_id, tenant_id, tenant_name, tenant_slug, user_id, user_email, user_name, role, is_platform_admin, csrf_token, expires_at FROM desk_auth_lookup_session('tok-a')`).
+			Scan(&sessID, &sessTenant, &tenantName, &tenantSlug, &sessUser, &userEmail, &userName, &role, &isAdmin, &csrf, &exp)
 		if err != nil {
 			t.Fatalf("lookup_session: %v", err)
 		}
-		if role != "owner" {
-			t.Fatalf("session role = %q", role)
+		if role != "owner" || sessTenant != tenantA || sessUser != userA {
+			t.Fatalf("session = role %q tenant %s user %s, want owner/%s/%s", role, sessTenant, sessUser, tenantA, userA)
+		}
+		if tenantName == "" || tenantSlug == "" || userEmail != "ua@example.com" || userName == "" || csrf != "csrf" || isAdmin {
+			t.Fatalf("session fields tenant=%q/%q email=%q name=%q csrf=%q admin=%v", tenantName, tenantSlug, userEmail, userName, csrf, isAdmin)
 		}
 		if err := e.pool.QueryRow(e.ctx, `SELECT role FROM desk_auth_lookup_session('nope')`).Scan(&role); err == nil {
 			t.Error("unknown session token resolved rows, want none")

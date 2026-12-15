@@ -76,11 +76,14 @@ type WebhookEvent struct {
 }
 
 // PMSAdapter is implemented by Mock (L2) and later Hostaway.
+// Fetch methods are cursor-paginated: pass a nil or empty cursor for the
+// first page; the returned nextCursor is nil when exhausted.
 type PMSAdapter interface {
 	Provider() string
-	FetchProperties(ctx context.Context) ([]PMSProperty, error)
-	FetchReservations(ctx context.Context) ([]PMSReservation, error)
-	FetchMessages(ctx context.Context) ([]PMSMessage, error)
+	FetchProperties(ctx context.Context, cursor map[string]any) ([]PMSProperty, map[string]any, error)
+	FetchReservations(ctx context.Context, cursor map[string]any) ([]PMSReservation, map[string]any, error)
+	FetchGuests(ctx context.Context, cursor map[string]any) ([]PMSGuest, map[string]any, error)
+	FetchMessages(ctx context.Context, cursor map[string]any) ([]PMSMessage, map[string]any, error)
 	SendMessage(ctx context.Context, req SendMessageRequest) (SendMessageResponse, error)
 	VerifyWebhook(ctx context.Context, payload []byte, signature string) (bool, error)
 	ParseWebhook(ctx context.Context, payload []byte) (WebhookEvent, error)

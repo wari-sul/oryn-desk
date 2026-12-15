@@ -177,15 +177,19 @@ func runHealthcheck() error {
 	if err != nil {
 		return err
 	}
-	addr := cfg.HTTPAddr
-	port := "8080"
-	if strings.HasPrefix(addr, ":") {
-		port = strings.TrimPrefix(addr, ":")
-	} else if i := strings.LastIndex(addr, ":"); i >= 0 {
-		port = addr[i+1:]
+	url := strings.TrimSpace(os.Getenv("HEALTHCHECK_URL"))
+	if url == "" {
+		addr := cfg.HTTPAddr
+		port := "8080"
+		if strings.HasPrefix(addr, ":") {
+			port = strings.TrimPrefix(addr, ":")
+		} else if i := strings.LastIndex(addr, ":"); i >= 0 {
+			port = addr[i+1:]
+		}
+		url = "http://127.0.0.1:" + port + "/healthz"
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get("http://127.0.0.1:" + port + "/healthz")
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}

@@ -1,6 +1,6 @@
 -- 0001_init: core schema, roles, grants, RLS, definer functions.
 -- Adapted from oryn-core 0001/0003/0007 patterns (see PROVENANCE.md).
--- No CREATE EXTENSION here: that needs superuser, see deploy/init-roles.sql.
+-- No CREATE EXTENSION here: that needs superuser, see deploy/init-roles.sh.
 
 -- +goose Up
 
@@ -103,6 +103,7 @@ CREATE TABLE properties (
     check_out_time             text NOT NULL DEFAULT '11:00',
     pre_checkin_window_hours   int NOT NULL DEFAULT 24 CHECK (pre_checkin_window_hours >= 0),
     autopilot_enabled          bool NOT NULL DEFAULT false,
+    host_tone                  text NOT NULL DEFAULT 'warm_professional',
     wifi_name                  text NOT NULL DEFAULT '',
     wifi_password              text NOT NULL DEFAULT '',
     door_code                  text NOT NULL DEFAULT '',
@@ -213,6 +214,9 @@ CREATE TABLE drafts (
     model               text NOT NULL DEFAULT '',
     language            text NOT NULL DEFAULT 'en',
     status              text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'approved', 'sent', 'rejected')),
+    escalated           bool NOT NULL DEFAULT false,
+    escalation_category text NOT NULL DEFAULT '',
+    guardrail_tripped   bool NOT NULL DEFAULT false,
     created_by          text NOT NULL DEFAULT 'ai',
     approved_by_user_id uuid REFERENCES users (id),
     sent_message_id     uuid,
@@ -246,7 +250,8 @@ CREATE TABLE action_items (
 CREATE TABLE ai_turns (
     id                      uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
     tenant_id               uuid NOT NULL REFERENCES tenants (id),
-    conversation_id         uuid NOT NULL,
+    conversation_id         uuid,
+    sandbox                 bool NOT NULL DEFAULT false,
     trigger_message_id      uuid,
     request                 jsonb NOT NULL DEFAULT '{}',
     response                jsonb NOT NULL DEFAULT '{}',
@@ -372,15 +377,17 @@ $$;
 
 -- +goose StatementBegin
 CREATE FUNCTION public.desk_auth_lookup_session(p_token_hash text)
-RETURNS TABLE (session_id uuid, tenant_id uuid, user_id uuid, csrf_token text, role text, expires_at timestamptz)
+RETURNS TABLE (session_id uuid, tenant_id uuid, tenant_name text, tenant_slug text, user_id uuid, user_email text, user_name text, role text, is_platform_admin bool, csrf_token text, expires_at timestamptz)
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 BEGIN
     RETURN QUERY
-    SELECT s.id, s.tenant_id, s.user_id, s.csrf_token, m.role, s.expires_at
+    SELECT s.id, s.tenant_id, t.name, t.slug, s.user_id, u.email, u.name, m.role, u.is_platform_admin, s.csrf_token, s.expires_at
     FROM public.sessions s
     JOIN public.memberships m ON m.tenant_id = s.tenant_id AND m.user_id = s.user_id
+    JOIN public.users u ON u.id = s.user_id
+    JOIN public.tenants t ON t.id = s.tenant_id
     WHERE s.token_hash = p_token_hash AND s.expires_at > now();
 END
 $$;

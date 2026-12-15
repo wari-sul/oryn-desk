@@ -1,7 +1,12 @@
 name: oryn-desk
 
+# Runtime services connect as oryn_desk_runtime (member of oryn_desk_app only).
+# The one-shot migrate service overrides DATABASE_URL with MIGRATE_DATABASE_URL
+# (oryn_desk_owner). Set ORYN_DESK_OWNER_PASSWORD and ORYN_DESK_RUNTIME_PASSWORD
+# to real secrets; the placeholder defaults must not reach production.
 x-app-env: &app-env
-  DATABASE_URL: postgres://${POSTGRES_USER:-oryn_desk}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+  DATABASE_URL: postgres://oryn_desk_runtime:${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+  MIGRATE_DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
   HTTP_ADDR: ":8080"
   METRICS_ADDR: "127.0.0.1:9090"
   COOKIE_SECURE: "${COOKIE_SECURE:-true}"
@@ -29,9 +34,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-oryn_desk}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-oryn_desk}
+      ORYN_DESK_OWNER_PASSWORD: ${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}
+      ORYN_DESK_RUNTIME_PASSWORD: ${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ./init-roles.sql:/docker-entrypoint-initdb.d/00-init-roles.sql:ro
+      - ./init-roles.sh:/docker-entrypoint-initdb.d/00-init-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -43,7 +50,9 @@ services:
   migrate:
     image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
     command: ["migrate"]
-    environment: *app-env
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
     depends_on:
       postgres:
         condition: service_healthy
@@ -74,6 +83,7 @@ services:
     environment:
       <<: *app-env
       WORKER_ID: worker-1
+      HEALTHCHECK_URL: "http://127.0.0.1:9090/healthz"
     depends_on:
       postgres:
         condition: service_healthy

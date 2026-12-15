@@ -10,14 +10,17 @@ var ErrNotImplemented = errors.New("pms: not implemented (L2)")
 type StubAdapter struct{ ProviderName string }
 
 func (s *StubAdapter) Provider() string { return s.ProviderName }
-func (s *StubAdapter) FetchProperties(context.Context) ([]PMSProperty, error) {
-	return nil, ErrNotImplemented
+func (s *StubAdapter) FetchProperties(context.Context, map[string]any) ([]PMSProperty, map[string]any, error) {
+	return nil, nil, ErrNotImplemented
 }
-func (s *StubAdapter) FetchReservations(context.Context) ([]PMSReservation, error) {
-	return nil, ErrNotImplemented
+func (s *StubAdapter) FetchReservations(context.Context, map[string]any) ([]PMSReservation, map[string]any, error) {
+	return nil, nil, ErrNotImplemented
 }
-func (s *StubAdapter) FetchMessages(context.Context) ([]PMSMessage, error) {
-	return nil, ErrNotImplemented
+func (s *StubAdapter) FetchGuests(context.Context, map[string]any) ([]PMSGuest, map[string]any, error) {
+	return nil, nil, ErrNotImplemented
+}
+func (s *StubAdapter) FetchMessages(context.Context, map[string]any) ([]PMSMessage, map[string]any, error) {
+	return nil, nil, ErrNotImplemented
 }
 func (s *StubAdapter) SendMessage(context.Context, SendMessageRequest) (SendMessageResponse, error) {
 	return SendMessageResponse{}, ErrNotImplemented

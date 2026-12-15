@@ -28,7 +28,13 @@ type KnowledgeBundle struct {
 // Access fields are populated only when AccessEligible is true.
 type PropertyContext struct {
 	PropertyID         uuid.UUID
+	ReservationID      *uuid.UUID
 	PropertyName       string
+	PropertyAddress    string
+	GuestName          string
+	TotalAmount        string
+	Currency           string
+	HostTone           string
 	Timezone           string
 	CheckInTime        string
 	CheckOutTime       string
@@ -38,6 +44,7 @@ type PropertyContext struct {
 	CheckOut           *time.Time
 	GuestLanguage      string
 	AccessEligible     bool
+	AccessDeniedReason string
 	DoorCode           string
 	WifiName           string
 	WifiPassword       string
@@ -51,5 +58,5 @@ type Service interface {
 	UpsertForm(ctx context.Context, tenantID, propertyID uuid.UUID, fields json.RawMessage, title string) error
 	UpsertFreeText(ctx context.Context, tenantID, propertyID uuid.UUID, freeText, title string) error
 	ImportFromPMS(ctx context.Context, tenantID, propertyID uuid.UUID, fields json.RawMessage) error
-	AssembleContext(ctx context.Context, tenantID, propertyID, reservationID uuid.UUID) (PropertyContext, error)
+	AssembleContext(ctx context.Context, tenantID, propertyID uuid.UUID, reservationID *uuid.UUID, now time.Time) (PropertyContext, error)
 }
