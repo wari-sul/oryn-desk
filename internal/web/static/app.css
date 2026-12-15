@@ -1,0 +1,9 @@
+.tenant-box { border-top: 1px solid var(--tblr-border-color); padding-top: 0.75rem; }
+.thread .message { border: 1px solid var(--tblr-border-color); border-radius: 0.375rem; padding: 0.5rem 0.75rem; background: var(--tblr-bg-surface-secondary); }
+.message-outbound { margin-left: 2rem; }
+.draft-output { white-space: pre-wrap; background: var(--tblr-bg-surface-secondary); padding: 0.75rem; border-radius: 0.375rem; }
+.badge.priority-urgent, .badge.priority-high { background: var(--tblr-danger); color: #fff; }
+.badge.status-done { background: var(--tblr-success); color: #fff; }
+.badge.status-escalated { background: var(--tblr-danger); color: #fff; }
+.badge.status-active { background: var(--tblr-success); color: #fff; }
+.badge.status-error { background: var(--tblr-danger); color: #fff; }

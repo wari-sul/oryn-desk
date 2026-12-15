@@ -1,0 +1,176 @@
+package web
+
+import (
+	"html/template"
+	"net/http"
+	"sync"
+
+	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
+)
+
+// dashboardData is the shared view model for L7 pages.
+type dashboardData struct {
+	Title     string
+	Principal *Principal
+	CSRFToken string
+	Message   string
+	Body      string
+	Error     string
+
+	Memberships []MembershipInfo
+
+	Conversations []workflow.ConversationSummary
+	Detail        *workflow.ConversationDetail
+
+	Properties      []propertyView
+	Property        *propertyView
+	KnowledgeFields map[string]string
+	KnowledgeItems  []knowledge.StructuredKnowledge
+	FreeText        string
+
+	Actions  []workflow.ActionItemView
+	OpenOnly bool
+	Filter   string
+
+	Integrations []integrationView
+	Members      []memberView
+	Audit        []workflow.AuditEntryView
+	HostTone     string
+	SyncReport   *syncsvc.SyncReport
+
+	Reservations []reservationView
+	Sandbox      *ai.TurnResult
+	SandboxInput sandboxInputView
+	EvalResults  []ai.EvalResult
+}
+
+type sandboxInputView struct {
+	PropertyID    string
+	ReservationID string
+	Message       string
+	Language      string
+	HostTone      string
+	PreCheckin    bool
+}
+
+// Memberships lets layout.html render on the legacy pageData path (login/home).
+func (pageData) Memberships() []MembershipInfo { return nil }
+
+var (
+	dashboardTmplCache map[string]*template.Template
+	dashboardTmplErr   error
+	dashboardTmplOnce  sync.Once
+)
+
+func parseDashboardTemplates() (map[string]*template.Template, error) {
+	out := map[string]*template.Template{}
+	names := []string{
+		"dashboard.html", "inbox.html", "properties.html", "property_detail.html",
+		"action_items.html", "settings.html", "sandbox.html",
+	}
+	for _, name := range names {
+		t, err := template.New(name).ParseFS(templatesFS,
+			"templates/layout.html", "templates/partials.html", "templates/"+name)
+		if err != nil {
+			return nil, err
+		}
+		out[name] = t
+	}
+	return out, nil
+}
+
+func dashboardTemplates() (map[string]*template.Template, error) {
+	dashboardTmplOnce.Do(func() {
+		dashboardTmplCache, dashboardTmplErr = parseDashboardTemplates()
+	})
+	return dashboardTmplCache, dashboardTmplErr
+}
+
+func (s *Server) prepareDashboardData(r *http.Request, data dashboardData) dashboardData {
+	if data.Principal == nil {
+		data.Principal = PrincipalFromContext(r.Context())
+	}
+	if data.Principal != nil {
+		data.CSRFToken = data.Principal.CSRFToken
+		if data.Memberships == nil && s.auth != nil {
+			if ms, err := s.auth.ListMemberships(r.Context(), data.Principal.UserID); err == nil {
+				data.Memberships = ms
+			}
+		}
+	}
+	if data.KnowledgeFields == nil {
+		data.KnowledgeFields = map[string]string{}
+	}
+	if data.HostTone == "" {
+		data.HostTone = "warm_professional"
+	}
+	if data.Filter == "" {
+		if data.OpenOnly {
+			data.Filter = "open"
+		} else {
+			data.Filter = "all"
+		}
+	}
+	return data
+}
+
+func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, name string, data dashboardData) {
+	data = s.prepareDashboardData(r, data)
+	tmpls, err := dashboardTemplates()
+	if err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	t := tmpls[name]
+	if t == nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := t.ExecuteTemplate(w, name, data); err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+	}
+}
+
+func (s *Server) renderPartial(w http.ResponseWriter, r *http.Request, define string, data dashboardData) {
+	data = s.prepareDashboardData(r, data)
+	tmpls, err := dashboardTemplates()
+	if err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	// Any parsed page set contains partials.html.
+	var t *template.Template
+	for _, cand := range tmpls {
+		t = cand
+		break
+	}
+	if t == nil || t.Lookup(define) == nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := t.ExecuteTemplate(w, define, data); err != nil {
+		http.Error(w, "template error", http.StatusInternalServerError)
+	}
+}
+
+func isHTMX(r *http.Request) bool {
+	return r.Header.Get("HX-Request") != ""
+}
+
+func (s *Server) postSuccess(w http.ResponseWriter, r *http.Request, redirectTo, partial string, data dashboardData) {
+	if isHTMX(r) {
+		if partial != "" {
+			s.renderPartial(w, r, partial, data)
+			return
+		}
+		w.Header().Set("HX-Redirect", redirectTo)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	http.Redirect(w, r, redirectTo, http.StatusSeeOther)
+}

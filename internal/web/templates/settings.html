@@ -1,0 +1,89 @@
+{{define "settings.html"}}{{template "layout.html" .}}{{end}}
+{{define "content"}}
+<div class="page-header d-print-none mb-3"><h2 class="page-title">Settings</h2></div>
+{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
+{{template "settings_status" .}}
+
+<div class="row row-cards">
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Integrations</h3></div>
+      <div class="card-body">
+        {{if .Integrations}}
+        <div class="table-responsive"><table class="table">
+          <thead><tr><th>Provider</th><th>Account</th><th>Status</th><th>Last synced</th><th></th></tr></thead>
+          <tbody>
+          {{range .Integrations}}
+          <tr>
+            <td>{{.Provider}}</td><td>{{.ExternalAccountID}}</td>
+            <td><span class="badge status-{{.Status}}">{{.Status}}</span></td>
+            <td>{{if .LastSyncedAt}}{{.LastSyncedAt}}{{else}}-{{end}}</td>
+            <td>
+              <form method="post" action="/settings/sync">
+                <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                <input type="hidden" name="integration_id" value="{{.ID}}">
+                <button class="btn btn-sm btn-primary" type="submit">Sync now</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+          </tbody>
+        </table></div>
+        {{else}}
+        <p class="text-muted">No integrations connected yet.</p>
+        <form method="post" action="/settings/sync">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <button class="btn btn-primary" type="submit">Sync now</button>
+        </form>
+        {{end}}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Host tone</h3></div>
+      <div class="card-body">
+        <form method="post" action="/settings/tone">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <label class="form-label" for="host_tone">Tone for guest replies</label>
+          <select class="form-select mb-3" id="host_tone" name="host_tone">
+            <option value="warm_professional"{{if eq .HostTone "warm_professional"}} selected{{end}}>Warm professional</option>
+            <option value="concise_friendly"{{if eq .HostTone "concise_friendly"}} selected{{end}}>Concise friendly</option>
+            <option value="luxury_concierge"{{if eq .HostTone "luxury_concierge"}} selected{{end}}>Luxury concierge</option>
+          </select>
+          <button class="btn btn-primary" type="submit">Save host tone</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Team members</h3></div>
+      <div class="card-body">
+        {{if .Members}}
+        <div class="table-responsive"><table class="table">
+          <thead><tr><th>Email</th><th>Name</th><th>Role</th></tr></thead>
+          <tbody>{{range .Members}}<tr><td>{{.Email}}</td><td>{{.Name}}</td><td><span class="badge">{{.Role}}</span></td></tr>{{end}}</tbody>
+        </table></div>
+        {{else}}<p class="text-muted mb-0">No team members listed.</p>{{end}}
+      </div>
+    </div>
+  </div>
+
+  <div class="col-12">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Audit log</h3></div>
+      <div class="card-body">
+        {{if .Audit}}
+        <div class="table-responsive"><table class="table">
+          <thead><tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr></thead>
+          <tbody>{{range .Audit}}<tr><td>{{.CreatedAt}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td>{{if .ActorUserID}}{{.ActorUserID}}{{else}}-{{end}}</td></tr>{{end}}</tbody>
+        </table></div>
+        {{else}}<p class="text-muted mb-0">No audit entries yet.</p>{{end}}
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

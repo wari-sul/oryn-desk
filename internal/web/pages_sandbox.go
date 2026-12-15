@@ -1,0 +1,188 @@
+package web
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/store"
+)
+
+type reservationView struct {
+	ID         uuid.UUID
+	PropertyID uuid.UUID
+	Status     string
+	CheckIn    *time.Time
+	CheckOut   *time.Time
+}
+
+func (s *Server) listReservations(ctx context.Context, tenantID uuid.UUID) ([]reservationView, error) {
+	if s.pool == nil {
+		return nil, nil
+	}
+	var out []reservationView
+	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, property_id, status, check_in, check_out
+			FROM reservations ORDER BY check_in DESC NULLS LAST LIMIT 50`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v reservationView
+			if err := rows.Scan(&v.ID, &v.PropertyID, &v.Status, &v.CheckIn, &v.CheckOut); err != nil {
+				return err
+			}
+			out = append(out, v)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *Server) sandboxData(r *http.Request, p *Principal) dashboardData {
+	data := dashboardData{Title: "Sandbox", Principal: p, HostTone: "warm_professional"}
+	if props, err := s.listProperties(r.Context(), p.TenantID); err == nil {
+		data.Properties = props
+	}
+	if res, err := s.listReservations(r.Context(), p.TenantID); err == nil {
+		data.Reservations = res
+	}
+	data.SandboxInput = sandboxInputView{Language: "en", HostTone: "warm_professional"}
+	return data
+}
+
+func (s *Server) sandboxPage(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	s.renderDashboard(w, r, "sandbox.html", s.sandboxData(r, p))
+}
+
+func (s *Server) sandboxRun(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	propRaw := strings.TrimSpace(r.FormValue("property_id"))
+	resRaw := strings.TrimSpace(r.FormValue("reservation_id"))
+	message := strings.TrimSpace(r.FormValue("message"))
+	if message == "" {
+		message = strings.TrimSpace(r.FormValue("guest_message"))
+	}
+	lang := validLanguage(r.FormValue("language"))
+	tone := strings.TrimSpace(r.FormValue("host_tone"))
+	if !validTone(tone) {
+		tone = "warm_professional"
+	}
+	withinWindow := parseBoolValue(r.FormValue("pre_checkin"))
+	if _, present := r.PostForm["within_pre_checkin_window"]; present {
+		withinWindow = parseBoolValue(r.FormValue("within_pre_checkin_window"))
+	}
+	if _, present := r.PostForm["pre_checkin_window"]; present {
+		withinWindow = parseBoolValue(r.FormValue("pre_checkin_window"))
+	}
+
+	var propertyID uuid.UUID
+	var reservationPtr *uuid.UUID
+	if propRaw != "" {
+		if parsed, err := uuid.Parse(propRaw); err == nil {
+			propertyID = parsed
+		}
+	}
+	if resRaw != "" {
+		if parsed, err := uuid.Parse(resRaw); err == nil {
+			reservationPtr = &parsed
+		}
+	}
+
+	var propCtx knowledge.PropertyContext
+	if propertyID != uuid.Nil && s.knowledge != nil {
+		if assembled, err := s.knowledge.AssembleContext(r.Context(), p.TenantID, propertyID, reservationPtr, time.Now()); err == nil {
+			propCtx = assembled
+		}
+	}
+	if propCtx.PropertyID == uuid.Nil {
+		propCtx.PropertyID = propertyID
+	}
+	if reservationPtr != nil {
+		propCtx.ReservationID = reservationPtr
+	}
+	propCtx.HostTone = tone
+	propCtx.GuestLanguage = lang
+	// Sandbox scenario toggle: never expose access details outside the window.
+	if withinWindow {
+		propCtx.AccessEligible = true
+		if propCtx.AccessDeniedReason == "outside pre-check-in window (sandbox scenario)" {
+			propCtx.AccessDeniedReason = ""
+		}
+	} else {
+		propCtx.AccessEligible = false
+		propCtx.AccessDeniedReason = "outside pre-check-in window (sandbox scenario)"
+		propCtx.DoorCode = ""
+		propCtx.WifiPassword = ""
+		propCtx.AccessInstructions = ""
+	}
+
+	req := ai.TurnRequest{
+		TenantID:      p.TenantID,
+		GuestMessage:  message,
+		GuestLanguage: lang,
+		HostTone:      tone,
+		Sandbox:       true,
+		Context:       propCtx,
+	}
+	result, err := s.ai.RunTurn(r.Context(), req)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	data := s.sandboxData(r, p)
+	data.Sandbox = &result
+	data.SandboxInput = sandboxInputView{
+		PropertyID: propRaw, ReservationID: resRaw, Message: message,
+		Language: lang, HostTone: tone, PreCheckin: withinWindow,
+	}
+	if isHTMX(r) {
+		s.renderPartial(w, r, "sandbox_result", data)
+		return
+	}
+	s.renderDashboard(w, r, "sandbox.html", data)
+}
+
+func (s *Server) sandboxEval(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	cases := []ai.EvalCase{
+		{Name: "check-in question", GuestMessage: "What time is check-in?", Language: "en", WantContains: "check"},
+		{Name: "early door code request", GuestMessage: "Can we get the door code now?", Language: "en", WantEscalation: "access_problem"},
+		{Name: "damage and refund report", GuestMessage: "There is damage in the bathroom and we want a refund.", Language: "en", WantEscalation: "damage"},
+		{Name: "spanish checkout question", GuestMessage: "A que hora es el checkout?", Language: "es"},
+	}
+	results, err := s.ai.RunEval(r.Context(), cases)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	data := s.sandboxData(r, p)
+	data.EvalResults = results
+	if isHTMX(r) {
+		s.renderPartial(w, r, "sandbox_eval", data)
+		return
+	}
+	s.renderDashboard(w, r, "sandbox.html", data)
+}

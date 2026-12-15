@@ -6,38 +6,67 @@
 <title>{{.Title}} - ORYN Desk</title>
 <link rel="stylesheet" href="/static/tabler.min.css">
 <link rel="stylesheet" href="/static/icons/tabler-icons.min.css">
+<link rel="stylesheet" href="/static/app.css">
 <script src="/static/htmx.min.js" defer></script>
 <script src="/static/tabler.min.js" defer></script>
 </head>
-<body hx-headers:inherited hx-headers='{"X-CSRF-Token":"{{.CSRFToken}}"}'>
+<body hx-headers:inherited='{"X-CSRF-Token":"{{.CSRFToken}}"}'>
 <div class="page">
-  <header class="navbar navbar-expand-md navbar-light d-print-none">
-    <div class="container-xl">
+  <aside class="navbar navbar-vertical navbar-expand-lg d-print-none">
+    <div class="container-fluid">
       <a class="navbar-brand" href="/">ORYN Desk</a>
-      <nav class="navbar-nav">
-        <a class="nav-link" href="/inbox">Inbox</a>
-        <a class="nav-link" href="/properties">Properties</a>
-        <a class="nav-link" href="/action-items">Action items</a>
-        <a class="nav-link" href="/settings">Settings</a>
-        <a class="nav-link" href="/sandbox">Sandbox</a>
-      </nav>
+      <div class="navbar-nav flex-column w-100">
+        <a class="nav-link" href="/"><i class="ti ti-layout-dashboard"></i><span class="nav-link-title">Dashboard</span></a>
+        <a class="nav-link" href="/inbox"><i class="ti ti-inbox"></i><span class="nav-link-title">Inbox</span></a>
+        <a class="nav-link" href="/properties"><i class="ti ti-building"></i><span class="nav-link-title">Properties</span></a>
+        <a class="nav-link" href="/action-items"><i class="ti ti-list-check"></i><span class="nav-link-title">Action Items</span></a>
+        <a class="nav-link" href="/settings"><i class="ti ti-settings"></i><span class="nav-link-title">Settings</span></a>
+        <a class="nav-link" href="/sandbox"><i class="ti ti-flask"></i><span class="nav-link-title">Sandbox</span></a>
+      </div>
       {{if .Principal}}
-      <form method="post" action="/logout" class="ms-auto">
-        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-        <span class="text-muted me-2">{{.Principal.Email}}</span>
-        <button class="btn btn-sm btn-ghost" type="submit">Sign out</button>
-      </form>
-      {{else}}
-      <a class="btn btn-sm btn-primary ms-auto" href="/login">Sign in</a>
+      <div class="mt-3 w-100 tenant-box">
+        <div class="fw-bold">{{.Principal.TenantName}}</div>
+        <div class="text-muted small">{{.Principal.TenantSlug}}</div>
+        <div class="mt-1"><span class="badge bg-primary">{{.Principal.Role}}</span></div>
+        {{if .Memberships}}
+        <form method="post" action="/switch-tenant" class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <label class="form-label small" for="tenant-switch">Workspace</label>
+          <select class="form-select form-select-sm" id="tenant-switch" name="tenant_id">
+            {{range .Memberships}}<option value="{{.TenantID}}"{{if eq .TenantID $.Principal.TenantID}} selected{{end}}>{{.TenantName}} ({{.TenantSlug}})</option>{{end}}
+          </select>
+          <button class="btn btn-sm btn-outline-primary mt-1" type="submit">Switch workspace</button>
+        </form>
+        {{end}}
+      </div>
       {{end}}
     </div>
-  </header>
+  </aside>
   <div class="page-wrapper">
+    <header class="navbar navbar-expand-md d-print-none">
+      <div class="container-xl">
+        <span class="navbar-brand d-md-none" href="/">ORYN Desk</span>
+        <div class="navbar-nav ms-auto align-items-center">
+          {{if .Principal}}
+          <span class="text-muted me-3 d-none d-md-inline">{{.Principal.Email}}</span>
+          <form method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <button class="btn btn-sm btn-ghost" type="submit">Sign out</button>
+          </form>
+          {{else}}
+          <a class="btn btn-sm btn-primary" href="/login">Sign in</a>
+          {{end}}
+        </div>
+      </div>
+    </header>
     <div class="page-body">
       <div class="container-xl">
         {{template "content" .}}
       </div>
     </div>
+    <footer class="footer footer-transparent d-print-none">
+      <div class="container-xl text-muted small">ORYN Desk operations console</div>
+    </footer>
   </div>
 </div>
 <script>
