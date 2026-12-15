@@ -76,11 +76,18 @@ Key variables:
    - `curl https://desk.example.com/healthz` returns `ok`.
    - `https://desk.example.com/login` loads the sign-in page.
 6. Seed the demo owner only on staging. There is no seed service in the
-   Compose file, so run the image directly against the deployed database,
-   for example with the Coolify terminal or a short-lived container on the
-   Compose network running the `seed` subcommand with
-   `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` set. Never seed production
-   with a known demo password.
+   Compose file, so run the `seed` subcommand through the `migrate` service
+   on the Compose network. `cmd/oryn-desk` reads `DATABASE_URL`, and the
+   runtime role cannot insert into `users` or `tenants`, so seed must run
+   as the owner: pass the owner URL explicitly.
+
+   ```sh
+   docker compose -f deploy/compose.yml run --rm \
+     -e DATABASE_URL="$MIGRATE_DATABASE_URL" migrate seed
+   ```
+
+   `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` come from the service
+   environment. Never seed production with a known demo password.
 
 Image updates: push a new image tag, set `ORYN_DESK_IMAGE` to that tag or
 digest, and redeploy. `migrate` runs again before `serve` and `worker`
@@ -115,8 +122,8 @@ been restored is a hope, not a backup: run the drill below quarterly.
 ## Restore drill runbook
 
 Run this drill on staging first, then in production during a maintenance
-window. Step 6 is destructive: confirm the dump file and target database
-before running it.
+window. Steps 4 and 5 are destructive: confirm the dump file and target
+database before running them.
 
 1. Announce the window and stop traffic pumps: stop `serve` and `worker`
    from Coolify so no new jobs or logins land during the restore.
@@ -124,22 +131,38 @@ before running it.
    pre-restore snapshot.
 3. Download the dump you intend to restore and verify it reads back:
    `pg_restore --list oryn-desk.dump` should list schema objects.
-4. Create a scratch database (or confirm you are restoring into the
-   production database during the window) using the owner role connection.
-5. Restore into the empty target database:
+4. Recreate the target database empty on a cluster where the roles from
+   `deploy/init-roles.sh` already exist (roles are cluster-global, so they
+   are present on any database in this cluster). Run this as the Postgres
+   bootstrap superuser (`$POSTGRES_USER`, inside the `postgres` container
+   or via `docker compose -f deploy/compose.yml exec postgres ...`):
 
    ```sh
-   pg_restore --no-owner --no-privileges -h postgres -U oryn_desk_owner \
-     -d oryn_desk --clean --if-exists oryn-desk.dump
+   psql -U "$POSTGRES_USER" -d postgres \
+     -c "DROP DATABASE IF EXISTS oryn_desk;" \
+     -c "CREATE DATABASE oryn_desk OWNER oryn_desk_owner;"
    ```
 
-   `--no-owner` avoids tying the restore to the dump machine role names;
-   the init roles (`oryn_desk_owner`, `oryn_desk_runtime`) still exist on
-   this cluster because they were created at first init.
+5. Restore into the empty target database as `$POSTGRES_USER`, without
+   the owner-stripping or privilege-stripping `pg_restore` options and
+   without clean mode:
+
+   ```sh
+   pg_restore -h postgres -U "$POSTGRES_USER" -d oryn_desk oryn-desk.dump
+   ```
+
+   Restoring as the non-superuser `oryn_desk_owner` fails because the
+   owner cannot drop or recreate the `vector` extension. The
+   owner-stripping and privilege-stripping options are also wrong here:
+   they would strip
+   `OWNER TO oryn_desk_system` from the seven `SECURITY DEFINER`
+   functions and drop the `oryn_desk_app` grants and revokes recorded in
+   the dump. The superuser restore preserves owners, grants, and the
+   extension exactly as dumped.
 6. Run the one-shot migration as the owner to reach the current schema:
 
    ```sh
-   docker compose run --rm migrate
+   docker compose -f deploy/compose.yml run --rm migrate
    ```
 
 7. Start `serve` and `worker`, then verify:
@@ -148,8 +171,9 @@ before running it.
    - Open Inbox, Properties, and Settings; spot-check row counts against
      the pre-restore snapshot (for example `SELECT count(*) FROM properties`).
    - Run `scripts/e2e-smoke.sh` against staging (see below).
-8. If verification fails, stop `serve` and `worker`, restore the pre-restore
-   snapshot from step 2 with the same `pg_restore` command, and redeploy.
+8. If verification fails, stop `serve` and `worker`, recreate the empty
+   target database (step 4), restore the pre-restore snapshot from step 2
+   with the same `pg_restore` command (step 5), and redeploy.
 
 Record the date, dump file, operator, and verification results in the team
 runbook each time the drill runs.

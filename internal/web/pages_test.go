@@ -591,6 +591,10 @@ func TestDashboardPostsCSRFAndRoles(t *testing.T) {
 		if rec.Code != http.StatusSeeOther || h.knowledge.importCalls != 1 {
 			t.Fatalf("knowledge import=%d calls=%d", rec.Code, h.knowledge.importCalls)
 		}
+		rec = h.do(t, "POST", base+"/access", agent, formWithCSRF(url.Values{"wifi_name": {"Villa"}}), false, false)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent access=%d want 403", rec.Code)
+		}
 		rec = h.do(t, "POST", base+"/access", owner, formWithCSRF(url.Values{"wifi_name": {"Villa"}, "pre_checkin_window_hours": {"12"}}), false, false)
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("access=%d body=%s", rec.Code, rec.Body.String())
@@ -621,6 +625,14 @@ func TestDashboardPostsCSRFAndRoles(t *testing.T) {
 		rec = h.do(t, "POST", "/action-items/"+testActionID.String()+"/reopen", agent, formWithCSRF(nil), false, true)
 		if rec.Code != http.StatusOK || h.actions.reopens != 1 {
 			t.Fatalf("reopen htmx=%d reopens=%d", rec.Code, h.actions.reopens)
+		}
+		// Filter=all is preserved through an HTMX resolve: the done seed item stays listed.
+		rec = h.do(t, "POST", "/action-items/"+testActionID.String()+"/resolve", agent, formWithCSRF(url.Values{"filter": {"all"}}), false, true)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Old resolved item") {
+			t.Fatalf("resolve filter=all htmx=%d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		}
+		if !strings.Contains(rec.Body.String(), `name="filter" value="all"`) {
+			t.Fatalf("resolve filter=all partial missing preserved filter field")
 		}
 	})
 	t.Run("sandbox run and eval", func(t *testing.T) {
@@ -690,6 +702,16 @@ func TestMockWebhook(t *testing.T) {
 		}
 		if out["message_id"] != testMsgID.String() || out["conversation_id"] != testConvID.String() || out["duplicate"] != false {
 			t.Fatalf("unexpected json %v", out)
+		}
+	})
+	t.Run("oversized body 413", func(t *testing.T) {
+		h := newHarness(t, true)
+		req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(strings.Repeat("x", (10<<20)+1)))
+		req.Header.Set("X-ORYN-Signature", "valid-sig")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("code=%d want 413", rec.Code)
 		}
 	})
 }

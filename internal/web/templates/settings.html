@@ -19,7 +19,7 @@
             <td><span class="badge status-{{.Status}}">{{.Status}}</span></td>
             <td>{{if .LastSyncedAt}}{{.LastSyncedAt}}{{else}}-{{end}}</td>
             <td>
-              <form method="post" action="/settings/sync">
+              <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                 <input type="hidden" name="integration_id" value="{{.ID}}">
                 <button class="btn btn-sm btn-primary" type="submit">Sync now</button>
@@ -31,7 +31,7 @@
         </table></div>
         {{else}}
         <p class="text-muted">No integrations connected yet.</p>
-        <form method="post" action="/settings/sync">
+        <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <button class="btn btn-primary" type="submit">Sync now</button>
         </form>

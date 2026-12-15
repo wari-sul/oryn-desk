@@ -89,13 +89,13 @@ func dashboardTemplates() (map[string]*template.Template, error) {
 	return dashboardTmplCache, dashboardTmplErr
 }
 
-func (s *Server) prepareDashboardData(r *http.Request, data dashboardData) dashboardData {
+func (s *Server) prepareDashboardData(r *http.Request, data dashboardData, includeMemberships bool) dashboardData {
 	if data.Principal == nil {
 		data.Principal = PrincipalFromContext(r.Context())
 	}
 	if data.Principal != nil {
 		data.CSRFToken = data.Principal.CSRFToken
-		if data.Memberships == nil && s.auth != nil {
+		if includeMemberships && data.Memberships == nil && s.auth != nil {
 			if ms, err := s.auth.ListMemberships(r.Context(), data.Principal.UserID); err == nil {
 				data.Memberships = ms
 			}
@@ -118,7 +118,7 @@ func (s *Server) prepareDashboardData(r *http.Request, data dashboardData) dashb
 }
 
 func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, name string, data dashboardData) {
-	data = s.prepareDashboardData(r, data)
+	data = s.prepareDashboardData(r, data, true)
 	tmpls, err := dashboardTemplates()
 	if err != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)
@@ -136,7 +136,7 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, name st
 }
 
 func (s *Server) renderPartial(w http.ResponseWriter, r *http.Request, define string, data dashboardData) {
-	data = s.prepareDashboardData(r, data)
+	data = s.prepareDashboardData(r, data, false)
 	tmpls, err := dashboardTemplates()
 	if err != nil {
 		http.Error(w, "template error", http.StatusInternalServerError)

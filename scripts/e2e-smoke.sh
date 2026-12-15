@@ -8,6 +8,8 @@ METRICS_URL="${METRICS_URL:-http://127.0.0.1:9090}"
 OWNER_EMAIL="${OWNER_EMAIL:-owner@demo.oryn.local}"
 OWNER_PASSWORD="${OWNER_PASSWORD:-}"
 MOCK_WEBHOOK_SECRET="${MOCK_WEBHOOK_SECRET:-}"
+MOCK_ACCOUNT_ID="${MOCK_ACCOUNT_ID:-mock-account}"
+LAST_CONVERSATION_ID=""
 
 BASE_URL="${BASE_URL%/}"
 METRICS_URL="${METRICS_URL%/}"
@@ -46,6 +48,7 @@ http_post_form() {
   local url="$1"
   local data="$2"
   curl -sS -b "$JAR" -c "$JAR" -o "$BODY" -w "%{http_code}" \
+    -H "Origin: $BASE_URL" \
     --data "$data" "$url"
 }
 
@@ -72,8 +75,8 @@ send_mock_webhook() {
   # $1 = message body text, $2 = external message id, $3 = thread id
   local text="$1" msg_id="$2" thread_id="$3"
   local payload_file="$TMPDIR_SMOKE/payload.json"
-  printf '{"type":"message.received","provider":"mock","external_account_id":"mock-demo","external_thread_id":"%s","external_message_id":"%s","author":"guest","language":"en","body":"%s"}' \
-    "$thread_id" "$msg_id" "$text" > "$payload_file"
+  printf '{"type":"message.received","provider":"mock","external_account_id":"%s","external_thread_id":"%s","external_message_id":"%s","author":"guest","language":"en","body":"%s"}' \
+    "$MOCK_ACCOUNT_ID" "$thread_id" "$msg_id" "$text" > "$payload_file"
   local sig
   sig="$(sign_body "$payload_file")"
   local code
@@ -84,6 +87,7 @@ send_mock_webhook() {
   if [ "$code" != "202" ]; then
     fail "mock webhook ($msg_id) returned $code, want 202: $(cat "$BODY")"
   fi
+  LAST_CONVERSATION_ID="$(grep -o '"conversation_id"[[:space:]]*:[[:space:]]*"[^"]*"' "$BODY" | head -n 1 | sed 's/.*:[[:space:]]*"//; s/"$//' || true)"
   pass "signed mock webhook accepted ($msg_id)"
 }
 
@@ -104,7 +108,7 @@ grep -q "# TYPE" "$BODY" || fail "/metrics body missing Prometheus TYPE lines"
 pass "/metrics"
 
 # 3. Login, then extract a CSRF token from an authenticated page
-code="$(http_post_form "$BASE_URL/login" "email=$OWNER_EMAIL&password=$OWNER_PASSWORD")"
+code="$(curl -sS -b "$JAR" -c "$JAR" -o "$BODY" -w "%{http_code}" -H "Origin: $BASE_URL" --data-urlencode "email=$OWNER_EMAIL" --data-urlencode "password=$OWNER_PASSWORD" "$BASE_URL/login")"
 case "$code" in
   200|302|303) ;;
   *) fail "login POST returned $code" ;;
@@ -119,18 +123,30 @@ pass "login and CSRF extraction"
 THREAD_ID="smoke-thread-$RUN_ID"
 send_mock_webhook "What time is check-in? ($RUN_ID)" "smoke-msg-1-$RUN_ID" "$THREAD_ID"
 
-# 5. Poll the inbox for the new conversation / draft
+# 5. Poll for the new conversation / draft. Match the exact conversation_id
+# returned by the webhook (or the unique $RUN_ID marker), never the generic
+# message text, which also matches pre-seeded conversations.
+EXPECTED_CONV_ID="$LAST_CONVERSATION_ID"
 CONV_PATH=""
+if [ -n "$EXPECTED_CONV_ID" ]; then
+  CONV_PATH="/inbox/$EXPECTED_CONV_ID"
+fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  code="$(http_get "$BASE_URL/inbox")"
-  [ "$code" = "200" ] || fail "poll GET /inbox returned $code"
-  CONV_PATH="$(extract_first '/inbox/[0-9a-fA-F-]{36}')"
   if [ -n "$CONV_PATH" ]; then
-    if grep -q "What time is check-in" "$BODY" || grep -qi "draft" "$BODY"; then
+    code="$(http_get "$BASE_URL$CONV_PATH")"
+    if [ "$code" = "200" ] && [ -n "$(extract_first '/inbox/[0-9a-fA-F-]+/drafts/[0-9a-fA-F-]+/approve')" ]; then
       break
     fi
+  else
+    code="$(http_get "$BASE_URL/inbox")"
+    [ "$code" = "200" ] || fail "poll GET /inbox returned $code"
+    if grep -q "$RUN_ID" "$BODY"; then
+      CONV_PATH="$(extract_first '/inbox/[0-9a-fA-F-]{36}')"
+      if [ -n "$CONV_PATH" ]; then
+        break
+      fi
+    fi
   fi
-  CONV_PATH=""
   sleep 2
 done
 [ -n "$CONV_PATH" ] || fail "no conversation appeared in /inbox after webhook"

@@ -273,8 +273,9 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 		hours = n
 	}
 	if s.pool != nil {
+		notFound := false
 		err := store.WithTenantTx(r.Context(), s.pool, p.TenantID, func(tx pgx.Tx) error {
-			_, err := tx.Exec(r.Context(), `
+			tag, err := tx.Exec(r.Context(), `
 				UPDATE properties SET
 					wifi_name = $1,
 					wifi_password = $2,
@@ -289,10 +290,17 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 				r.FormValue("door_code"), r.FormValue("access_instructions"),
 				hours, strings.TrimSpace(r.FormValue("check_in_time")),
 				strings.TrimSpace(r.FormValue("check_out_time")), id)
+			if err == nil && tag.RowsAffected() == 0 {
+				notFound = true
+			}
 			return err
 		})
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if notFound {
+			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 	}

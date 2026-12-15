@@ -28,6 +28,7 @@
 
 {{define "inbox_thread"}}
 <div class="card" id="inbox-thread">
+  {{if .Error}}<div class="alert alert-danger">{{.Error}}</div>{{end}}
   {{if .Detail}}
   <div class="card-header">
     <h3 class="card-title mb-0">{{.Detail.Conversation.GuestName}}</h3>
@@ -164,11 +165,13 @@
         {{if eq .Status "done"}}
         <form method="post" action="/action-items/{{.ID}}/reopen" hx-post="/action-items/{{.ID}}/reopen" hx-target="#action-items-table" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="filter" value="{{$.Filter}}">
           <button class="btn btn-sm btn-outline-primary" type="submit">Reopen</button>
         </form>
         {{else}}
         <form method="post" action="/action-items/{{.ID}}/resolve" hx-post="/action-items/{{.ID}}/resolve" hx-target="#action-items-table" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="filter" value="{{$.Filter}}">
           <button class="btn btn-sm btn-success" type="submit">Resolve</button>
         </form>
         {{end}}

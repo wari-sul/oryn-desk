@@ -41,7 +41,7 @@ func (s *Server) RegisterDashboardRoutes(
 	mux.Handle("POST /properties/{id}/knowledge/form", authCSRF(http.HandlerFunc(s.propertyKnowledgeForm)))
 	mux.Handle("POST /properties/{id}/knowledge/text", authCSRF(http.HandlerFunc(s.propertyKnowledgeText)))
 	mux.Handle("POST /properties/{id}/knowledge/import", authCSRF(http.HandlerFunc(s.propertyKnowledgeImport)))
-	mux.Handle("POST /properties/{id}/access", authCSRF(http.HandlerFunc(s.propertyAccessUpdate)))
+	mux.Handle("POST /properties/{id}/access", authRoleCSRF(http.HandlerFunc(s.propertyAccessUpdate), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/autopilot", authRoleCSRF(http.HandlerFunc(s.propertyAutopilot), "owner", "manager"))
 
 	mux.Handle("GET /action-items", auth(http.HandlerFunc(s.actionItemsPage)))
