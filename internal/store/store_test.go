@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -588,18 +590,215 @@ func TestSeedIsIdempotent(t *testing.T) {
 		if tenants != 2 {
 			t.Errorf("tenants = %d, want 2", tenants)
 		}
-		if n := count(t, e.ctx, e.owner, "SELECT count(*) FROM users"); n != 2 {
-			t.Errorf("users = %d, want 2", n)
+		if n := count(t, e.ctx, e.owner, "SELECT count(*) FROM users"); n != 3 {
+			t.Errorf("users = %d, want 3", n)
 		}
-		// Demo graph counts under tenant A (app pool, scoped).
 		scoped(t, e.ctx, e.pool, store.SeedTenantA, func(tx pgx.Tx) error {
-			for table, want := range map[string]int{"properties": 1, "guests": 1, "reservations": 1, "conversations": 1, "messages": 1, "integrations": 1} {
+			for table, want := range map[string]int{
+				"memberships": 3, "properties": 2, "guests": 2, "reservations": 3,
+				"conversations": 2, "messages": 2, "integrations": 1,
+				"property_knowledge": 3, "action_items": 1,
+			} {
 				if n := count(t, e.ctx, tx, "SELECT count(*) FROM "+table); n != want {
-					t.Errorf("seed %s = %d, want %d", table, n, want)
+					t.Errorf("seed A %s = %d, want %d", table, n, want)
 				}
+			}
+			if n := count(t, e.ctx, tx, "SELECT count(*) FROM tenants WHERE id=$1 AND name='Harborlight Stays' AND slug='harborlight-stays'", store.SeedTenantA); n != 1 {
+				t.Errorf("tenant A identity rows = %d, want 1", n)
+			}
+			if n := count(t, e.ctx, tx, "SELECT count(*) FROM action_items WHERE kind='checkin_prep' AND status='open'"); n != 1 {
+				t.Errorf("checkin_prep action items = %d, want 1", n)
+			}
+			for _, source := range []string{"form", "free_text", "pms_import"} {
+				if n := count(t, e.ctx, tx, "SELECT count(*) FROM property_knowledge WHERE property_id=$1 AND source=$2", store.SeedPropertyID, source); n != 1 {
+					t.Errorf("knowledge %s = %d, want 1", source, n)
+				}
+			}
+			if n := count(t, e.ctx, tx, "SELECT count(*) FROM reservations WHERE status='inquiry'"); n != 1 {
+				t.Errorf("inquiry reservations = %d, want 1", n)
+			}
+			var body, lang string
+			if err := tx.QueryRow(e.ctx, "SELECT body, language FROM messages WHERE id=$1", store.SeedMessageID).Scan(&body, &lang); err != nil {
+				t.Fatal(err)
+			}
+			if body != "Hi! What time is check-in and where do we park?" || lang != "en" {
+				t.Errorf("thread-1 message = %q/%q", body, lang)
+			}
+			if err := tx.QueryRow(e.ctx, "SELECT body, language FROM messages WHERE id=$1", store.SeedMessage2ID).Scan(&body, &lang); err != nil {
+				t.Fatal(err)
+			}
+			if body != "Hola, cual es el codigo de la puerta?" || lang != "es" {
+				t.Errorf("thread-2 message = %q/%q", body, lang)
+			}
+			now := time.Now()
+			var checkIn time.Time
+			if err := tx.QueryRow(e.ctx, "SELECT check_in FROM reservations WHERE id=$1", store.SeedReservationID).Scan(&checkIn); err != nil {
+				t.Fatal(err)
+			}
+			if !checkIn.After(now) || checkIn.After(now.Add(24*time.Hour)) {
+				t.Errorf("res-1 check_in = %v, want within 24h", checkIn)
+			}
+			if err := tx.QueryRow(e.ctx, "SELECT check_in FROM reservations WHERE id=$1", store.SeedReservation2ID).Scan(&checkIn); err != nil {
+				t.Fatal(err)
+			}
+			if !checkIn.After(now.Add(24 * time.Hour)) {
+				t.Errorf("res-2 check_in = %v, want after 24h window", checkIn)
 			}
 			return nil
 		})
+		scoped(t, e.ctx, e.pool, store.SeedTenantB, func(tx pgx.Tx) error {
+			for table, want := range map[string]int{
+				"memberships": 1, "properties": 1, "guests": 1, "reservations": 1,
+				"conversations": 1, "messages": 1, "integrations": 1,
+			} {
+				if n := count(t, e.ctx, tx, "SELECT count(*) FROM "+table); n != want {
+					t.Errorf("seed B %s = %d, want %d", table, n, want)
+				}
+			}
+			if n := count(t, e.ctx, tx, "SELECT count(*) FROM tenants WHERE id=$1 AND name='Alpine Ridge Rentals' AND slug='alpine-ridge'", store.SeedTenantB); n != 1 {
+				t.Errorf("tenant B identity rows = %d, want 1", n)
+			}
+			return nil
+		})
+		p1, err := store.GetProperty(e.ctx, e.pool, store.SeedTenantA, store.SeedPropertyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p1.ExternalID == nil || *p1.ExternalID != "prop-1" || p1.Name != "Sunny Loft" ||
+			p1.Address != "120 Harbor Walk, Apt 4B" || p1.CheckInTime != "15:00" || p1.CheckOutTime != "11:00" ||
+			p1.PreCheckinWindowHours != 24 || p1.AutopilotEnabled || p1.HostTone != "warm_professional" ||
+			p1.WifiName != "Harborlight-4B" || p1.WifiPassword != "surf-wave-94" || p1.DoorCode != "4829#" ||
+			p1.AccessInstructions != "Enter 4829# on the Schlage keypad to the right of door 4B." {
+			t.Errorf("property 1 = %+v", p1)
+		}
+		p2, err := store.GetProperty(e.ctx, e.pool, store.SeedTenantA, store.SeedProperty2ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !p2.AutopilotEnabled || p2.DoorCode != "7710#" || p2.WifiName != "Marina-PH" || p2.WifiPassword != "anchor-2026" {
+			t.Errorf("property 2 = %+v", p2)
+		}
+	})
+}
+
+func TestSeedRejectsEmptyPasswordInProduction(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	if err := store.Seed(context.Background(), nil, store.SeedOptions{}); err == nil {
+		t.Fatal("Seed in production with empty owner password succeeded, want error")
+	}
+}
+
+func TestStoreQueryHelpers(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		opts := store.SeedOptions{OwnerEmail: "owner@demo.oryn.local", OwnerPassword: "demo-password"}
+		if err := store.Seed(e.ctx, e.owner, opts); err != nil {
+			t.Fatal(err)
+		}
+		props, err := store.ListProperties(e.ctx, e.pool, store.SeedTenantA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(props) != 2 || props[0].Name != "Marina Penthouse" || props[1].Name != "Sunny Loft" {
+			t.Fatalf("ListProperties A = %+v", props)
+		}
+		propsB, err := store.ListProperties(e.ctx, e.pool, store.SeedTenantB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(propsB) != 1 || propsB[0].ID != store.SeedTenantBPropertyID {
+			t.Fatalf("ListProperties B = %+v", propsB)
+		}
+		if _, err := store.GetProperty(e.ctx, e.pool, store.SeedTenantA, store.SeedTenantBPropertyID); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("GetProperty A with B property: err = %v, want ErrNoRows", err)
+		}
+		if _, err := store.GetProperty(e.ctx, e.pool, store.SeedTenantB, store.SeedPropertyID); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("GetProperty B with A property: err = %v, want ErrNoRows", err)
+		}
+		integrations, err := store.ListIntegrations(e.ctx, e.pool, store.SeedTenantA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(integrations) != 1 || integrations[0].Provider != "mock" || integrations[0].ExternalAccountID != "mock-account" || integrations[0].Status != "active" {
+			t.Fatalf("ListIntegrations A = %+v", integrations)
+		}
+		integrationsB, err := store.ListIntegrations(e.ctx, e.pool, store.SeedTenantB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(integrationsB) != 1 || integrationsB[0].ExternalAccountID != "alpine-mock-account" {
+			t.Fatalf("ListIntegrations B = %+v", integrationsB)
+		}
+		tenant, err := store.GetTenantSettings(e.ctx, e.pool, store.SeedTenantA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var settings map[string]any
+		if err := json.Unmarshal(tenant.Settings, &settings); err != nil {
+			t.Fatal(err)
+		}
+		if tenant.Slug != "harborlight-stays" || settings["host_tone"] != "warm_professional" {
+			t.Fatalf("GetTenantSettings A = %+v settings=%v", tenant, settings)
+		}
+		if err := store.UpdateTenantHostTone(e.ctx, e.pool, store.SeedTenantA, "concise_professional"); err != nil {
+			t.Fatal(err)
+		}
+		tenant, err = store.GetTenantSettings(e.ctx, e.pool, store.SeedTenantA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(tenant.Settings, &settings); err != nil {
+			t.Fatal(err)
+		}
+		if settings["host_tone"] != "concise_professional" {
+			t.Errorf("updated host_tone = %v, want concise_professional", settings["host_tone"])
+		}
+		tenantB, err := store.GetTenantSettings(e.ctx, e.pool, store.SeedTenantB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(tenantB.Settings, &settings); err != nil {
+			t.Fatal(err)
+		}
+		if settings["host_tone"] != "warm_professional" {
+			t.Errorf("tenant B host_tone changed to %v, want warm_professional", settings["host_tone"])
+		}
+		if err := store.UpdateTenantHostTone(e.ctx, e.pool, store.SeedTenantA, "  "); err == nil {
+			t.Error("UpdateTenantHostTone with empty tone succeeded")
+		}
+		if _, err := store.GetTenantSettings(e.ctx, e.pool, uuid.New()); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("GetTenantSettings unknown tenant: err = %v, want ErrNoRows", err)
+		}
+		if err := store.UpdateTenantHostTone(e.ctx, e.pool, uuid.New(), "concise_professional"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("UpdateTenantHostTone unknown tenant: err = %v, want ErrNoRows", err)
+		}
+		if err := store.UpdatePropertyAccess(e.ctx, e.pool, store.SeedTenantA, store.SeedPropertyID,
+			"16:00", "10:00", 12, "NewWifi", "new-pass-1", "9999#", "New instructions."); err != nil {
+			t.Fatal(err)
+		}
+		updated, err := store.GetProperty(e.ctx, e.pool, store.SeedTenantA, store.SeedPropertyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if updated.CheckInTime != "16:00" || updated.CheckOutTime != "10:00" || updated.PreCheckinWindowHours != 12 ||
+			updated.WifiName != "NewWifi" || updated.WifiPassword != "new-pass-1" || updated.DoorCode != "9999#" ||
+			updated.AccessInstructions != "New instructions." {
+			t.Errorf("updated property = %+v", updated)
+		}
+		if err := store.UpdatePropertyAccess(e.ctx, e.pool, store.SeedTenantA, store.SeedTenantBPropertyID,
+			"16:00", "10:00", 12, "NewWifi", "new-pass-1", "9999#", "New instructions."); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("cross-tenant UpdatePropertyAccess: err = %v, want ErrNoRows", err)
+		}
+		propB, err := store.GetProperty(e.ctx, e.pool, store.SeedTenantB, store.SeedTenantBPropertyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if propB.DoorCode != "2846#" || propB.WifiName != "AlpineRidge" {
+			t.Errorf("tenant B property changed: %+v", propB)
+		}
+		if err := store.UpdatePropertyAccess(e.ctx, e.pool, store.SeedTenantA, store.SeedPropertyID,
+			"16:00", "10:00", -1, "NewWifi", "new-pass-1", "9999#", "New instructions."); err == nil {
+			t.Error("UpdatePropertyAccess with negative window succeeded")
+		}
 	})
 }
 

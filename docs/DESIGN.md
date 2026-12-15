@@ -12,7 +12,7 @@ Out of scope for the MVP: journeys and scheduled messages, upsells, payments, mu
 
 One Go binary (`cmd/oryn-desk`) with subcommands `serve`, `worker`, `migrate`, `seed`, `healthcheck`. One Docker image (multi-stage, distroless nonroot runtime) deployed on Coolify with Compose: `postgres` (PG19 + pgvector, no public ports), one-shot `migrate`, `serve`, `worker`.
 
-- `internal/store`: pgx pool fenced to `oryn_desk_app`, `WithTenant` transaction scoping, goose migrations, demo seed.
+- `internal/store`: pgx pool fenced to `oryn_desk_app`, `WithTenant` transaction scoping, goose migrations, demo seed, and tenant-scoped query helpers (`internal/store/queries.go`: list/get properties, update property access fields, tenant settings and host tone, list integrations).
 - `internal/queue`: Postgres-backed job queue. Claims go through the `desk_claim_jobs` SECURITY DEFINER function (keyset-cursor locking, SKIP LOCKED, fencing token per claim). Handlers run inside a tenant-scoped savepoint of a row-locked transaction; completion, failure with backoff, snooze (attempt refunded), and permanent dead-letter are written in the same transaction, with a fresh-transaction fallback.
 - `internal/events`: canonical enums (roles, job kinds, escalation categories, statuses) and a compact stdlib Prometheus text registry served on the internal metrics address only.
 - `internal/config`: environment-only configuration.
@@ -26,6 +26,10 @@ Tables: `tenants`, `users` (non-tenant, zero app grants), `memberships`, `sessio
 Cross-tenant access goes only through seven narrow SECURITY DEFINER functions owned by `oryn_desk_system` (`BYPASSRLS`, pinned `search_path`, EXECUTE revoked from PUBLIC): auth user/membership/session lookup, tenant member listing, integration resolution and active listing, and job claiming.
 
 Roles: `oryn_desk_app` (NOLOGIN NOSUPERUSER NOBYPASSRLS, all app queries run as it via SET ROLE) and `oryn_desk_system` (NOLOGIN NOSUPERUSER BYPASSRLS, definer owner). Login roles: `oryn_desk_owner` (NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB, member of app and system, used by the one-shot `migrate` service via `MIGRATE_DATABASE_URL`) and `oryn_desk_runtime` (member of app only, used by `serve` and `worker`). The vector extension and all four roles are created by `deploy/init-roles.sh` at first Postgres init (superuser bootstrap; passwords from `ORYN_DESK_OWNER_PASSWORD` / `ORYN_DESK_RUNTIME_PASSWORD` env, placeholder defaults must be changed), never in migrations, so migrations run cleanly as a non-superuser owner. Changing a role password after first init requires `ALTER ROLE ... PASSWORD` on the live database; the init script does not rerun.
+
+## Demo seed and evaluation
+
+`store.Seed` loads an idempotent demo graph with fixed UUIDs: tenant A Harborlight Stays (owner, manager, and agent memberships; mock integration; Sunny Loft with autopilot off and Marina Penthouse with autopilot on; form, free-text, and PMS-import knowledge for Sunny Loft; English and Spanish guests; one confirmed reservation inside the 24h pre-check-in window, one confirmed reservation about 14 days out, and one inquiry; English and Spanish threads; an open `checkin_prep` action item) and tenant B Alpine Ridge Rentals (owner membership plus its own integration, property, guest, reservation, conversation, and message). The inside-window and outside-window reservations exercise the access rule end to end. Seeding is `ON CONFLICT DO NOTHING` under `ScopeTenant`, so it is safe for the non-superuser owner under FORCE RLS. When `APP_ENV=production` and no owner password is supplied, `Seed` returns an error instead of using the demo password. Tenant `settings` JSON carries the default `host_tone`; a property `host_tone` overrides it per property. Eval scenarios and expected guardrail, escalation, and access-window decisions live in `docs/EVAL.md`.
 
 ## Frozen interfaces (L0)
 
