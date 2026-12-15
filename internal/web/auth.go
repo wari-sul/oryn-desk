@@ -254,7 +254,7 @@ func (s *DBAuthService) listMembershipRows(ctx context.Context, userID uuid.UUID
 		return []membershipRow{}, nil
 	}
 	rows, err := s.pool.Query(ctx, `SELECT membership_id, tenant_id, tenant_name, tenant_slug, role
-		FROM desk_auth_list_memberships($1) ORDER BY tenant_slug, tenant_id`, userID)
+		FROM desk_auth_list_memberships($1) ORDER BY tenant_id, tenant_slug`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("web: list memberships: %w", err)
 	}

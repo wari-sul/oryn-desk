@@ -527,6 +527,7 @@ func TestEngineToolsDBAndAiTurns(t *testing.T) {
 
 func TestEngineSandboxAiTurn(t *testing.T) {
 	eachDBOwner(t, func(t *testing.T, e dbEnv) {
+		beforeActions := scopedCount(t, e, e.tenant, "SELECT count(*) FROM action_items")
 		engine := NewEngine(e.pool, NewFakeProvider(), "fake")
 		res, err := engine.RunTurn(e.ctx, TurnRequest{
 			TenantID: e.tenant, ConversationID: store.SeedConversationID,
@@ -541,8 +542,8 @@ func TestEngineSandboxAiTurn(t *testing.T) {
 		if n := scopedCount(t, e, e.tenant, "SELECT count(*) FROM ai_turns WHERE sandbox = true AND conversation_id IS NULL"); n != 1 {
 			t.Fatalf("sandbox ai_turns = %d, want 1", n)
 		}
-		if n := scopedCount(t, e, e.tenant, "SELECT count(*) FROM action_items"); n != 0 {
-			t.Fatalf("sandbox mutated DB with %d action items, want 0", n)
+		if n := scopedCount(t, e, e.tenant, "SELECT count(*) FROM action_items"); n != beforeActions {
+			t.Fatalf("sandbox mutated DB action_items: got %d, want %d", n, beforeActions)
 		}
 	})
 }
