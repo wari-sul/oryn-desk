@@ -14,8 +14,9 @@ from one image. Postgres and metrics are never published to the host network.
 | `worker` | Queue consumers (sync, draft generation, sends) | No |
 
 Both app services use `stop_grace_period: 90s` and json-file log rotation
-(10m x 3). The `serve` service carries Traefik labels that route the Coolify
-domain to container port 8080.
+(10m x 3). The `serve` service exposes container port 8080; assign its
+Coolify domain (`https://oryn-desk.orpheusai.app` on staging) on the `serve`
+component so Coolify provisions the Traefik router and TLS certificate.
 
 ## Postgres 19 + pgvector
 
@@ -30,13 +31,17 @@ The default path in this repo needs no one-click decision:
 - Image: `pgvector/pgvector:1.0.0-pg19`, pinned by digest in
   `deploy/compose.yml`.
 - Volume: `postgres-data`, never bind-mounted to a host directory.
-- Init: `deploy/init-roles.sh` runs once, at first volume creation, and
-  creates the `vector` extension plus the `oryn_desk_owner` and
-  `oryn_desk_runtime` login roles (both `NOSUPERUSER`).
+- Init: the inline `init_roles` config in `deploy/compose.yml` is mounted at
+  `/docker-entrypoint-initdb.d/00-init-roles.sh` (the same bootstrap as
+  `deploy/init-roles.sh`) so a Coolify Compose service has no dependency on
+  a repo checkout. It runs once at first volume creation and creates the
+  `vector` extension plus the `oryn_desk_owner` and `oryn_desk_runtime`
+  login roles (both `NOSUPERUSER`).
 - Passwords come from `ORYN_DESK_OWNER_PASSWORD` and
-  `ORYN_DESK_RUNTIME_PASSWORD`. Set real secrets before the first deploy.
-  Changing them later requires `ALTER ROLE ... PASSWORD` on the live
-  database; the init script does not rerun on an existing volume.
+  `ORYN_DESK_RUNTIME_PASSWORD`. Compose requires both to be set before deploy.
+  Set real secrets before the first deploy. Changing them later requires
+  `ALTER ROLE ... PASSWORD` on the live database; the init script does not
+  rerun on an existing volume.
 
 ## Environment
 
@@ -47,12 +52,17 @@ service where Coolify lets you scope them, and never commit a filled-in file.
 Key variables:
 
 - `DATABASE_URL`: runtime role `oryn_desk_runtime`. Compose builds this
-  from `ORYN_DESK_RUNTIME_PASSWORD`; `serve` and `worker` use it.
-- `MIGRATE_DATABASE_URL`: owner role `oryn_desk_owner`. Compose builds this
-  from `ORYN_DESK_OWNER_PASSWORD` and the `migrate` service uses it. The
-  owner is not a superuser and only runs migrations.
+  from `ORYN_DESK_RUNTIME_PASSWORD`; `serve` and `worker` use it and do not
+  receive the owner credentials.
+- `MIGRATE_DATABASE_URL`: owner role `oryn_desk_owner`. Compose builds the
+  `migrate` service's `DATABASE_URL` from `ORYN_DESK_OWNER_PASSWORD`. The
+  owner is not a superuser and only runs migrations. Keep
+  `MIGRATE_DATABASE_URL` in env files for direct binary runs.
 - `ORYN_DESK_IMAGE`: default `ghcr.io/wari-sul/oryn-desk:latest`. In
   production pin a git SHA tag or digest so a redeploy is reproducible.
+- `APP_ENV`: `staging` in staging Compose; set `production` in production.
+  The seed command refuses to run without an explicit owner password when
+  `APP_ENV=production`.
 - `COOKIE_SECURE=true`: required behind HTTPS.
 - `MOCK_PMS_ENABLED`: leave `true` only for the demo staging install. Set
   `false` in production so `/webhooks/pms/mock` returns 404.
@@ -63,31 +73,33 @@ Key variables:
 
 ## Deploy steps
 
-1. In Coolify, create a Compose service from this repository and point it at
-   `deploy/compose.yml`.
+1. In Coolify, create a Service with the Docker Compose YAML from
+   `deploy/compose.yml` (the live source copy is stored in Coolify, so update
+   it there when the file changes).
 2. Set every environment variable from the example file, with real secrets
    for Postgres, both database roles, the webhook secret, and the LLM key.
-3. Attach the public domain (for example `desk.example.com`) and let Coolify
-   Traefik provision TLS. Traefik routes the domain to the `serve` container
-   on port 8080.
+   Set `ORYN_DESK_IMAGE` to the git SHA tag pushed by CI.
+3. Attach the public domain (for example `oryn-desk.orpheusai.app`) to the
+   `serve` component. Coolify adds the Traefik router for port 8080 and
+   provisions TLS.
 4. Deploy. `postgres` starts first, `migrate` runs to completion
    (`restart: "no"`), then `serve` and `worker` start.
 5. Verify from outside the host network:
-   - `curl https://desk.example.com/healthz` returns `ok`.
-   - `https://desk.example.com/login` loads the sign-in page.
+   - `curl https://oryn-desk.orpheusai.app/healthz` returns `ok`.
+   - `https://oryn-desk.orpheusai.app/login` loads the sign-in page.
 6. Seed the demo owner only on staging. There is no seed service in the
    Compose file, so run the `seed` subcommand through the `migrate` service
-   on the Compose network. `cmd/oryn-desk` reads `DATABASE_URL`, and the
-   runtime role cannot insert into `users` or `tenants`, so seed must run
-   as the owner: pass the owner URL explicitly.
+   on the Compose network. The `migrate` service already has the owner
+   `DATABASE_URL`; `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` come from
+   its environment. Never seed production with a known demo password.
 
    ```sh
-   docker compose -f deploy/compose.yml run --rm \
-     -e DATABASE_URL="$MIGRATE_DATABASE_URL" migrate seed
+   docker compose -f deploy/compose.yml run --rm migrate seed
    ```
 
-   `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` come from the service
-   environment. Never seed production with a known demo password.
+   On a Coolify Service, run the same command from the service directory on
+   the server (the `migrate` container is stopped after its first run; if the
+   service is recreated, pass the owner URL and demo env explicitly).
 
 Image updates: push a new image tag, set `ORYN_DESK_IMAGE` to that tag or
 digest, and redeploy. `migrate` runs again before `serve` and `worker`
