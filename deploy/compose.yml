@@ -1,12 +1,9 @@
-name: oryn-desk
-
 # Runtime services connect as oryn_desk_runtime (member of oryn_desk_app only).
-# The one-shot migrate service overrides DATABASE_URL with MIGRATE_DATABASE_URL
-# (oryn_desk_owner). Set ORYN_DESK_OWNER_PASSWORD and ORYN_DESK_RUNTIME_PASSWORD
-# to real secrets; the placeholder defaults must not reach production.
+# The one-shot migrate service uses oryn_desk_owner. Set real passwords for
+# ORYN_DESK_OWNER_PASSWORD and ORYN_DESK_RUNTIME_PASSWORD; they are required.
 x-app-env: &app-env
-  DATABASE_URL: postgres://oryn_desk_runtime:${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
-  MIGRATE_DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+  APP_ENV: "${APP_ENV:-staging}"
+  DATABASE_URL: postgres://oryn_desk_runtime:${ORYN_DESK_RUNTIME_PASSWORD:?set ORYN_DESK_RUNTIME_PASSWORD}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
   HTTP_ADDR: ":8080"
   METRICS_ADDR: "127.0.0.1:9090"
   COOKIE_SECURE: "${COOKIE_SECURE:-true}"
@@ -16,8 +13,6 @@ x-app-env: &app-env
   LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com/v1}"
   LLM_API_KEY: "${LLM_API_KEY:-}"
   LLM_MODEL: "${LLM_MODEL:-deepseek-chat}"
-  DEMO_OWNER_EMAIL: "${DEMO_OWNER_EMAIL:-owner@demo.oryn.local}"
-  DEMO_OWNER_PASSWORD: "${DEMO_OWNER_PASSWORD:-}"
   PRE_CHECKIN_DEFAULT_HOURS: "${PRE_CHECKIN_DEFAULT_HOURS:-24}"
   SYNC_POLL_INTERVAL: "${SYNC_POLL_INTERVAL:-60s}"
 
@@ -27,6 +22,46 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
+configs:
+  init_roles:
+    content: |
+      #!/bin/sh
+      # Runs once at Postgres init (superuser bootstrap, docker-entrypoint-initdb.d).
+      # Creates the vector extension and the app/owner/runtime roles.
+      set -eu
+
+      OWNER_PW="$${ORYN_DESK_OWNER_PASSWORD:-}"
+      RUNTIME_PW="$${ORYN_DESK_RUNTIME_PASSWORD:-}"
+
+      psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" \
+        -v owner_pw="$$OWNER_PW" -v runtime_pw="$$RUNTIME_PW" <<'EOSQL'
+      CREATE EXTENSION IF NOT EXISTS vector;
+
+      SELECT 'CREATE ROLE oryn_desk_app NOLOGIN NOSUPERUSER NOBYPASSRLS'
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oryn_desk_app') \gexec
+
+      SELECT 'CREATE ROLE oryn_desk_system NOLOGIN NOSUPERUSER BYPASSRLS'
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oryn_desk_system') \gexec
+
+      SELECT 'CREATE ROLE oryn_desk_owner LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB PASSWORD '
+        || quote_literal(:'owner_pw')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oryn_desk_owner') \gexec
+
+      SELECT 'CREATE ROLE oryn_desk_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEROLE NOCREATEDB PASSWORD '
+        || quote_literal(:'runtime_pw')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'oryn_desk_runtime') \gexec
+
+      GRANT oryn_desk_app TO oryn_desk_owner;
+      GRANT oryn_desk_system TO oryn_desk_owner;
+      GRANT oryn_desk_app TO oryn_desk_runtime;
+
+      GRANT ALL ON SCHEMA public TO oryn_desk_owner;
+      ALTER SCHEMA public OWNER TO oryn_desk_owner;
+      EOSQL
+
+      psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d postgres -c \
+        "ALTER DATABASE \"$$POSTGRES_DB\" OWNER TO oryn_desk_owner"
+
 services:
   postgres:
     image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
@@ -34,11 +69,14 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-oryn_desk}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
       POSTGRES_DB: ${POSTGRES_DB:-oryn_desk}
-      ORYN_DESK_OWNER_PASSWORD: ${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}
-      ORYN_DESK_RUNTIME_PASSWORD: ${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}
+      ORYN_DESK_OWNER_PASSWORD: ${ORYN_DESK_OWNER_PASSWORD:?set ORYN_DESK_OWNER_PASSWORD}
+      ORYN_DESK_RUNTIME_PASSWORD: ${ORYN_DESK_RUNTIME_PASSWORD:?set ORYN_DESK_RUNTIME_PASSWORD}
     volumes:
       - postgres-data:/var/lib/postgresql
-      - ./init-roles.sh:/docker-entrypoint-initdb.d/00-init-roles.sh:ro
+    configs:
+      - source: init_roles
+        target: /docker-entrypoint-initdb.d/00-init-roles.sh
+        mode: 0755
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -49,10 +87,13 @@ services:
 
   migrate:
     image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    pull_policy: always
     command: ["migrate"]
     environment:
       <<: *app-env
-      DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+      DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:?set ORYN_DESK_OWNER_PASSWORD}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+      DEMO_OWNER_EMAIL: "${DEMO_OWNER_EMAIL:-owner@demo.oryn.local}"
+      DEMO_OWNER_PASSWORD: "${DEMO_OWNER_PASSWORD:-}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -61,6 +102,7 @@ services:
 
   serve:
     image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    pull_policy: always
     command: ["serve"]
     environment:
       <<: *app-env
@@ -72,13 +114,12 @@ services:
         condition: service_completed_successfully
     stop_grace_period: 90s
     logging: *logging
-    labels:
-      - "traefik.enable=true"
-      # Coolify/Traefik routes the public domain to this container port.
-      - "traefik.http.services.oryn-desk.loadbalancer.server.port=8080"
+    # Attach the public domain to this component in Coolify; Coolify manages
+    # Traefik labels and TLS for the serve container on port 8080.
 
   worker:
     image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    pull_policy: always
     command: ["worker"]
     environment:
       <<: *app-env
