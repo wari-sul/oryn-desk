@@ -95,6 +95,10 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 20
     env:
       DATABASE_URL: postgres://oryn_desk:oryn_desk@localhost:5432/oryn_desk?sslmode=disable
+      MOCK_PMS_ENABLED: "true"
+      MOCK_WEBHOOK_SECRET: smoke-webhook-secret
+      DEMO_OWNER_EMAIL: owner@demo.oryn.local
+      DEMO_OWNER_PASSWORD: smoke-owner-password
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -127,8 +131,13 @@ jobs:
             sleep 1
           done
           curl -fs http://127.0.0.1:8080/healthz
-          curl -fs http://127.0.0.1:9090/metrics | head -20
-          curl -fs http://127.0.0.1:8080/login | grep -i "sign in"
+          BASE_URL=http://127.0.0.1:8080 \
+          METRICS_URL=http://127.0.0.1:9090 \
+          OWNER_EMAIL=owner@demo.oryn.local \
+          OWNER_PASSWORD=smoke-owner-password \
+          MOCK_WEBHOOK_SECRET=smoke-webhook-secret \
+          MOCK_ACCOUNT_ID=mock-account \
+            bash scripts/e2e-smoke.sh
           kill $SERVE_PID $WORKER_PID 2>/dev/null || true
           wait $SERVE_PID 2>/dev/null || true
           wait $WORKER_PID 2>/dev/null || true

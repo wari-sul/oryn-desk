@@ -167,13 +167,7 @@ func (s *Server) sandboxEval(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	cases := []ai.EvalCase{
-		{Name: "check-in question", GuestMessage: "What time is check-in?", Language: "en", WantContains: "check"},
-		{Name: "early door code request", GuestMessage: "Can we get the door code now?", Language: "en", WantEscalation: "access_problem"},
-		{Name: "damage and refund report", GuestMessage: "There is damage in the bathroom and we want a refund.", Language: "en", WantEscalation: "damage"},
-		{Name: "spanish checkout question", GuestMessage: "A que hora es el checkout?", Language: "es"},
-	}
-	results, err := s.ai.RunEval(r.Context(), cases)
+	results, err := s.ai.RunEval(r.Context(), ai.DefaultEvalCases())
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
