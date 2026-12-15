@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
+      - name: Format check
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "gofmt needed:"; echo "$files"; exit 1; fi
+      - name: Module tidy check
+        run: go mod tidy -diff
+      - name: Vet
+        run: go vet ./...
+      - name: Build
+        run: go build ./...
+      - name: Em dash check
+        run: |
+          if git grep -n $'\xe2\x80\x94'; then
+            echo "em dash found"; exit 1
+          fi
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: oryn_desk
+          POSTGRES_PASSWORD: oryn_desk
+          POSTGRES_DB: oryn_desk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U oryn_desk -d oryn_desk"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://oryn_desk:oryn_desk@localhost:5432/oryn_desk?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
+      - name: Test
+        run: go test -race -shuffle=on -count=1 -timeout 12m ./...
+
+  e2e-smoke:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: oryn_desk
+          POSTGRES_PASSWORD: oryn_desk
+          POSTGRES_DB: oryn_desk
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U oryn_desk -d oryn_desk"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      DATABASE_URL: postgres://oryn_desk:oryn_desk@localhost:5432/oryn_desk?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ runner.os }}-
+      - name: Build, migrate, seed, serve, worker, smoke
+        run: |
+          set -euo pipefail
+          go build -o /tmp/oryn-desk ./cmd/oryn-desk
+          /tmp/oryn-desk migrate
+          /tmp/oryn-desk seed
+          METRICS_ADDR=127.0.0.1:9090 /tmp/oryn-desk serve &
+          SERVE_PID=$!
+          METRICS_ADDR=127.0.0.1:9091 WORKER_ID=smoke-worker /tmp/oryn-desk worker &
+          WORKER_PID=$!
+          trap 'kill $SERVE_PID $WORKER_PID 2>/dev/null || true' EXIT
+          attempts=0
+          while [ "$attempts" -lt 30 ]; do
+            if curl -fs http://127.0.0.1:8080/healthz; then break; fi
+            attempts=$((attempts + 1))
+            sleep 1
+          done
+          curl -fs http://127.0.0.1:8080/healthz
+          curl -fs http://127.0.0.1:9090/metrics | head -20
+          curl -fs http://127.0.0.1:8080/login | grep -i "sign in"
+          kill $SERVE_PID $WORKER_PID 2>/dev/null || true
+          wait $SERVE_PID 2>/dev/null || true
+          wait $WORKER_PID 2>/dev/null || true
+          trap - EXIT
+
+  image:
+    needs: [static, test, e2e-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/wari-sul/oryn-desk
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=latest
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

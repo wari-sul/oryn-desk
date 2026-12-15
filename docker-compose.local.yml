@@ -1,0 +1,14 @@
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+    environment:
+      POSTGRES_USER: oryn_desk
+      POSTGRES_PASSWORD: oryn_desk
+      POSTGRES_DB: oryn_desk
+    ports:
+      - "15439:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oryn_desk -d oryn_desk"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

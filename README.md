@@ -21,4 +21,17 @@
 
 ## Status
 
-Fresh repository. Product/architecture design and initial implementation plan are next.
+L0 foundation scaffold landed: Go module and binary (`serve`, `worker`, `migrate`, `seed`, `healthcheck`), PG19 schema with forced RLS and tenant isolation, Postgres job queue, frozen lane interfaces with stubs, Tabler/HTMX web scaffold, Coolify Compose deploy, and GitHub Actions CI. See `docs/DESIGN.md` for the architecture and `KICKOFF.md` for the lane plan.
+
+## Quick start
+
+```
+cp .env.example .env
+make up        # Postgres PG19 + pgvector on localhost:15439
+make migrate
+make seed
+make run       # http://localhost:8080/healthz
+make test
+```
+
+Deployment uses `deploy/compose.yml` on Coolify (see `docs/DESIGN.md`).

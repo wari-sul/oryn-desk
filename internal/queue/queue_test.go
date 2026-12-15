@@ -1,0 +1,375 @@
+package queue_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/wari-sul/oryn-desk/internal/queue"
+	"github.com/wari-sul/oryn-desk/internal/store"
+	"github.com/wari-sul/oryn-desk/internal/store/storetest"
+)
+
+var (
+	tenantA = uuid.MustParse("a1111111-1111-4111-8111-111111111111")
+	tenantB = uuid.MustParse("b2222222-2222-4222-8222-222222222222")
+)
+
+type env struct {
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	owner *pgxpool.Pool
+}
+
+func setup(t *testing.T, e *env, owner storetest.Owner) {
+	t.Helper()
+	e.ctx = context.Background()
+	d := storetest.NewDB(t, owner)
+	pool, err := store.NewPool(e.ctx, d.OwnerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	e.pool = pool
+	ownerPool, err := pgxpool.New(e.ctx, d.OwnerURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ownerPool.Close)
+	e.owner = ownerPool
+	for _, tenant := range []uuid.UUID{tenantA, tenantB} {
+		err := pgx.BeginFunc(e.ctx, ownerPool, func(tx pgx.Tx) error {
+			if err := store.ScopeTenant(e.ctx, tx, tenant); err != nil {
+				return err
+			}
+			_, err := tx.Exec(e.ctx, `INSERT INTO tenants (id, name, slug) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
+				tenant, "T "+tenant.String()[:4], "t-"+tenant.String()[:4])
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func eachEnv(t *testing.T, fn func(t *testing.T, e env)) {
+	t.Helper()
+	for _, o := range storetest.Owners() {
+		t.Run(string(o), func(t *testing.T) {
+			var e env
+			setup(t, &e, o)
+			fn(t, e)
+		})
+	}
+}
+
+func enqueue(t *testing.T, e env, tenant uuid.UUID, kind, dedupe string) (int64, bool) {
+	t.Helper()
+	var id int64
+	var inserted bool
+	err := store.WithTenantTx(e.ctx, e.pool, tenant, func(tx pgx.Tx) error {
+		var err error
+		id, inserted, err = queue.Enqueue(e.ctx, tx, tenant, kind, json.RawMessage(`{"x":1}`), dedupe, time.Time{})
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, inserted
+}
+
+func jobState(t *testing.T, e env, tenant uuid.UUID, id int64) (string, int32) {
+	t.Helper()
+	var status string
+	var attempts int32
+	err := store.WithTenantTx(e.ctx, e.pool, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT status, attempts FROM jobs WHERE id=$1`, id).Scan(&status, &attempts)
+	})
+	if err != nil {
+		t.Fatalf("job state: %v", err)
+	}
+	return status, attempts
+}
+
+func newConsumer(t *testing.T, e env, mutate func(*queue.Config)) *queue.Consumer {
+	t.Helper()
+	cfg := queue.Config{Worker: "test-worker", Lease: 300 * time.Millisecond, Poll: 5 * time.Millisecond, Timeout: 5 * time.Second, MaxAttempts: 5,
+		Backoff: func(int32) time.Duration { return time.Millisecond }}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	c, err := queue.NewConsumer(e.pool, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func runUntil(t *testing.T, e env, c *queue.Consumer, kind string, h queue.Handler, tenant uuid.UUID, id int64, want string) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if _, err := c.RunOnce(e.ctx, kind, h); err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := jobState(t, e, tenant, id); status == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	status, _ := jobState(t, e, tenant, id)
+	t.Fatalf("job %d status = %q, want %q", id, status, want)
+}
+
+func TestDedupePerTenant(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		_, ins1 := enqueue(t, e, tenantA, "sync.integration", "k1")
+		_, ins2 := enqueue(t, e, tenantA, "sync.integration", "k1")
+		_, ins3 := enqueue(t, e, tenantB, "sync.integration", "k1")
+		if !ins1 || ins2 || !ins3 {
+			t.Fatalf("inserted = %v %v %v, want true false true", ins1, ins2, ins3)
+		}
+		// Empty dedupe never dedupes.
+		_, a := enqueue(t, e, tenantA, "sync.integration", "")
+		_, b := enqueue(t, e, tenantA, "sync.integration", "")
+		if !a || !b {
+			t.Fatal("empty dedupe should always insert")
+		}
+	})
+}
+
+func TestHandlerCommitsAndCompletes(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "done-1")
+		c := newConsumer(t, e, nil)
+		ran := 0
+		runUntil(t, e, c, "sync.integration", func(ctx context.Context, tx pgx.Tx, job queue.Job) error {
+			ran++
+			if job.ID != id || !json.Valid(job.Payload) || !strings.Contains(string(job.Payload), `"x"`) {
+				return fmt.Errorf("unexpected job %+v payload %s", job, job.Payload)
+			}
+			_, err := tx.Exec(ctx, `INSERT INTO audit_log (tenant_id, action) VALUES ($1, 'queue-test')`, job.TenantID)
+			return err
+		}, tenantA, id, "done")
+		if ran != 1 {
+			t.Fatalf("handler ran %d times, want 1", ran)
+		}
+		if _, attempts := jobState(t, e, tenantA, id); attempts != 1 {
+			t.Fatalf("attempts = %d, want 1", attempts)
+		}
+		// Handler write committed with completion.
+		var n int
+		_ = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE action='queue-test'`).Scan(&n)
+		})
+		if n != 1 {
+			t.Fatalf("audit rows = %d, want 1", n)
+		}
+	})
+}
+
+func TestRetryBackoffThenSuccess(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "retry-1")
+		c := newConsumer(t, e, func(cfg *queue.Config) {
+			cfg.Backoff = func(attempt int32) time.Duration { return 10 * time.Millisecond }
+		})
+		calls := 0
+		runUntil(t, e, c, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error {
+			calls++
+			if calls < 3 {
+				return errors.New("boom")
+			}
+			return nil
+		}, tenantA, id, "done")
+		if calls != 3 {
+			t.Fatalf("calls = %d, want 3", calls)
+		}
+	})
+
+}
+
+func TestSnoozeRefundsAttempt(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "snooze-1")
+		c := newConsumer(t, e, nil)
+		calls := 0
+		h := func(context.Context, pgx.Tx, queue.Job) error {
+			calls++
+			if calls == 1 {
+				return queue.Snooze(15 * time.Millisecond)
+			}
+			return nil
+		}
+		// First run snoozes: queued again with attempt refunded.
+		if _, err := c.RunOnce(e.ctx, "sync.integration", h); err != nil {
+			t.Fatal(err)
+		}
+		status, attempts := jobState(t, e, tenantA, id)
+		if status != "queued" || attempts != 0 {
+			t.Fatalf("after snooze status=%q attempts=%d, want queued/0", status, attempts)
+		}
+		runUntil(t, e, c, "sync.integration", h, tenantA, id, "done")
+		if _, attempts := jobState(t, e, tenantA, id); attempts != 1 {
+			t.Fatalf("final attempts = %d, want 1", attempts)
+		}
+	})
+}
+
+func TestPermanentDeadLetters(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "perm-1")
+		c := newConsumer(t, e, nil)
+		calls := 0
+		runUntil(t, e, c, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error {
+			calls++
+			return queue.Permanent(errors.New("nope"))
+		}, tenantA, id, "dead")
+		if calls != 1 {
+			t.Fatalf("calls = %d, want 1", calls)
+		}
+	})
+}
+
+func TestDeadAfterMaxAttempts(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "dead-1")
+		c := newConsumer(t, e, func(cfg *queue.Config) { cfg.MaxAttempts = 2 })
+		calls := 0
+		runUntil(t, e, c, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error {
+			calls++
+			return errors.New("always")
+		}, tenantA, id, "dead")
+		if calls != 2 {
+			t.Fatalf("calls = %d, want 2", calls)
+		}
+	})
+}
+
+func TestConcurrentClaimsExactlyOnce(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		const n = 20
+		for i := range n {
+			enqueue(t, e, tenantA, "sync.integration", fmt.Sprintf("conc-%d", i))
+		}
+		c := newConsumer(t, e, func(cfg *queue.Config) { cfg.BatchSize = 5 })
+		var mu sync.Mutex
+		seen := map[int64]int{}
+		h := func(ctx context.Context, _ pgx.Tx, job queue.Job) error {
+			time.Sleep(2 * time.Millisecond)
+			mu.Lock()
+			seen[job.ID]++
+			mu.Unlock()
+			return nil
+		}
+		var wg sync.WaitGroup
+		for w := range 4 {
+			wg.Add(1)
+			go func(worker int) {
+				defer wg.Done()
+				cc, err := queue.NewConsumer(e.pool, queue.Config{Worker: fmt.Sprintf("conc-%d", worker), BatchSize: 5, Lease: time.Second, Poll: 5 * time.Millisecond, Timeout: 5 * time.Second})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				_ = c
+				for {
+					claimed, err := cc.RunOnce(e.ctx, "sync.integration", h)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					if claimed == 0 {
+						return
+					}
+				}
+			}(w)
+		}
+		wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seen) != n {
+			t.Fatalf("unique jobs handled = %d, want %d (%v)", len(seen), n, seen)
+		}
+		for id, count := range seen {
+			if count != 1 {
+				t.Fatalf("job %d handled %d times", id, count)
+			}
+		}
+	})
+}
+
+func TestCrossTenantIsolation(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		idA, _ := enqueue(t, e, tenantA, "sync.integration", "iso-a")
+		idB, _ := enqueue(t, e, tenantB, "sync.integration", "iso-b")
+		c := newConsumer(t, e, nil)
+		var violations int
+		var mu sync.Mutex
+		h := func(ctx context.Context, tx pgx.Tx, job queue.Job) error {
+			var foreign int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE tenant_id <> $1`, job.TenantID).Scan(&foreign); err != nil {
+				return err
+			}
+			var mine int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE tenant_id = $1`, job.TenantID).Scan(&mine); err != nil {
+				return err
+			}
+			mu.Lock()
+			if foreign != 0 || mine != 1 {
+				violations++
+			}
+			mu.Unlock()
+			return nil
+		}
+		runUntil(t, e, c, "sync.integration", h, tenantA, idA, "done")
+		runUntil(t, e, c, "sync.integration", h, tenantB, idB, "done")
+		if violations != 0 {
+			t.Fatalf("cross-tenant visibility violations = %d", violations)
+		}
+	})
+}
+
+func TestConsumeGracefulShutdown(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		enqueue(t, e, tenantA, "sync.integration", "shutdown-1")
+		c := newConsumer(t, e, nil)
+		ctx, cancel := context.WithCancel(e.ctx)
+		done := make(chan error, 1)
+		go func() {
+			done <- c.Consume(ctx, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error { return nil })
+		}()
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Consume: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Consume did not stop")
+		}
+		if err := c.Wait(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestNewConsumerValidation(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		if _, err := queue.NewConsumer(e.pool, queue.Config{}); err == nil {
+			t.Error("empty worker accepted")
+		}
+		if _, err := queue.NewConsumer(e.pool, queue.Config{Worker: "w", Lease: time.Millisecond}); err == nil {
+			t.Error("lease below minimum accepted")
+		}
+	})
+}

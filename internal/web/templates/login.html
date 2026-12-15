@@ -1,0 +1,24 @@
+{{define "login.html"}}{{template "layout.html" .}}{{end}}
+{{define "content"}}
+<div class="row justify-content-center">
+  <div class="col-md-5">
+    <div class="card">
+      <div class="card-body">
+        <h2 class="card-title">Sign in</h2>
+        {{if .Message}}<div class="alert alert-danger">{{.Message}}</div>{{end}}
+        <form method="post" action="/login">
+          <div class="mb-3">
+            <label class="form-label" for="email">Email</label>
+            <input class="form-control" id="email" name="email" type="email" required autocomplete="username">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="password">Password</label>
+            <input class="form-control" id="password" name="password" type="password" required autocomplete="current-password">
+          </div>
+          <button class="btn btn-primary w-100" type="submit">Sign in</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{{end}}

@@ -1,0 +1,96 @@
+name: oryn-desk
+
+# Runtime services connect as oryn_desk_runtime (member of oryn_desk_app only).
+# The one-shot migrate service overrides DATABASE_URL with MIGRATE_DATABASE_URL
+# (oryn_desk_owner). Set ORYN_DESK_OWNER_PASSWORD and ORYN_DESK_RUNTIME_PASSWORD
+# to real secrets; the placeholder defaults must not reach production.
+x-app-env: &app-env
+  DATABASE_URL: postgres://oryn_desk_runtime:${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+  MIGRATE_DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+  HTTP_ADDR: ":8080"
+  METRICS_ADDR: "127.0.0.1:9090"
+  COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+  MOCK_PMS_ENABLED: "${MOCK_PMS_ENABLED:-true}"
+  MOCK_WEBHOOK_SECRET: "${MOCK_WEBHOOK_SECRET:-}"
+  PMS_CREDENTIAL_KEY: "${PMS_CREDENTIAL_KEY:-}"
+  LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com/v1}"
+  LLM_API_KEY: "${LLM_API_KEY:-}"
+  LLM_MODEL: "${LLM_MODEL:-deepseek-chat}"
+  DEMO_OWNER_EMAIL: "${DEMO_OWNER_EMAIL:-owner@demo.oryn.local}"
+  DEMO_OWNER_PASSWORD: "${DEMO_OWNER_PASSWORD:-}"
+  PRE_CHECKIN_DEFAULT_HOURS: "${PRE_CHECKIN_DEFAULT_HOURS:-24}"
+  SYNC_POLL_INTERVAL: "${SYNC_POLL_INTERVAL:-60s}"
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-oryn_desk}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-oryn_desk}
+      ORYN_DESK_OWNER_PASSWORD: ${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}
+      ORYN_DESK_RUNTIME_PASSWORD: ${ORYN_DESK_RUNTIME_PASSWORD:-change-me-runtime-password}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./init-roles.sh:/docker-entrypoint-initdb.d/00-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+    # No host ports: Postgres is reachable only inside this network.
+
+  migrate:
+    image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    command: ["migrate"]
+    environment:
+      <<: *app-env
+      DATABASE_URL: postgres://oryn_desk_owner:${ORYN_DESK_OWNER_PASSWORD:-change-me-owner-password}@postgres:5432/${POSTGRES_DB:-oryn_desk}?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  serve:
+    image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    command: ["serve"]
+    environment:
+      <<: *app-env
+      WORKER_ID: serve-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 90s
+    logging: *logging
+    labels:
+      - "traefik.enable=true"
+      # Coolify/Traefik routes the public domain to this container port.
+      - "traefik.http.services.oryn-desk.loadbalancer.server.port=8080"
+
+  worker:
+    image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    command: ["worker"]
+    environment:
+      <<: *app-env
+      WORKER_ID: worker-1
+      HEALTHCHECK_URL: "http://127.0.0.1:9090/healthz"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 90s
+    logging: *logging
+
+volumes:
+  postgres-data:

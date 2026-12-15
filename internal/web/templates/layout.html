@@ -1,0 +1,49 @@
+{{define "layout.html"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - ORYN Desk</title>
+<link rel="stylesheet" href="/static/tabler.min.css">
+<link rel="stylesheet" href="/static/icons/tabler-icons.min.css">
+<script src="/static/htmx.min.js" defer></script>
+<script src="/static/tabler.min.js" defer></script>
+</head>
+<body hx-headers:inherited hx-headers='{"X-CSRF-Token":"{{.CSRFToken}}"}'>
+<div class="page">
+  <header class="navbar navbar-expand-md navbar-light d-print-none">
+    <div class="container-xl">
+      <a class="navbar-brand" href="/">ORYN Desk</a>
+      <nav class="navbar-nav">
+        <a class="nav-link" href="/inbox">Inbox</a>
+        <a class="nav-link" href="/properties">Properties</a>
+        <a class="nav-link" href="/action-items">Action items</a>
+        <a class="nav-link" href="/settings">Settings</a>
+        <a class="nav-link" href="/sandbox">Sandbox</a>
+      </nav>
+      {{if .Principal}}
+      <form method="post" action="/logout" class="ms-auto">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <span class="text-muted me-2">{{.Principal.Email}}</span>
+        <button class="btn btn-sm btn-ghost" type="submit">Sign out</button>
+      </form>
+      {{else}}
+      <a class="btn btn-sm btn-primary ms-auto" href="/login">Sign in</a>
+      {{end}}
+    </div>
+  </header>
+  <div class="page-wrapper">
+    <div class="page-body">
+      <div class="container-xl">
+        {{template "content" .}}
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+document.addEventListener('htmx:after:request', function () {});
+document.addEventListener('htmx:after:swap', function () {});
+</script>
+</body>
+</html>
+{{end}}

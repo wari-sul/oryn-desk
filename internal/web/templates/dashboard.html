@@ -1,0 +1,9 @@
+{{define "dashboard.html"}}{{template "layout.html" .}}{{end}}
+{{define "content"}}
+<div class="card">
+  <div class="card-body">
+    <h2 class="card-title">Dashboard</h2>
+    <p class="text-muted">Welcome{{if .Principal}}, {{.Principal.Name}}{{end}}. Dashboards land in L7.</p>
+  </div>
+</div>
+{{end}}
