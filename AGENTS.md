@@ -52,13 +52,13 @@ The build plan and current execution brief live in `KICKOFF.md` (and `docs/DESIG
 
 ## Commands
 
-Update this section when the scaffold lands. Expected shape:
-
 ```
-make up        # start local Postgres (PG19 + pgvector) for local tests if needed
+make up        # start local Postgres (PG19 + pgvector) on localhost:15439
 make migrate   # apply migrations (one-shot command in deploy)
 make seed      # load demo/mock data
 make test      # go vet ./... && go test -race -shuffle=on -count=1 ./...
 make run       # serve dashboard/webhooks
 make worker    # background sync/AI/send worker
 ```
+
+Host without a Go toolchain: run commands in Docker (`golang:1.27.5-bookworm` image) with `-v /tmp/oryn-desk-gomod:/go/pkg/mod` and `flock /tmp/opencode/oryn-desk-heavy.lock` for heavy test runs. Never touch other repos' containers; local Postgres for this repo is `oryn-desk-pg19` on port 15439.

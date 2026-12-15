@@ -1,0 +1,70 @@
+# ORYN Desk design
+
+Status: L0 foundation scaffold. Lanes L1 to L7 build on the frozen contracts below.
+
+## Scope
+
+AI guest messaging and operations for short-term rental hosts and property managers: PMS-connected context, per-property knowledge, grounded AI drafts with human approval or per-property autopilot, hard escalations enforced in code, and a host dashboard (inbox, properties, action items, settings, sandbox).
+
+Out of scope for the MVP: journeys and scheduled messages, upsells, payments, multiple real PMSs beyond the mock (Hostaway is P1), MCP/API access, WhatsApp, metering.
+
+## Architecture
+
+One Go binary (`cmd/oryn-desk`) with subcommands `serve`, `worker`, `migrate`, `seed`, `healthcheck`. One Docker image (multi-stage, distroless nonroot runtime) deployed on Coolify with Compose: `postgres` (PG19 + pgvector, no public ports), one-shot `migrate`, `serve`, `worker`.
+
+- `internal/store`: pgx pool fenced to `oryn_desk_app`, `WithTenant` transaction scoping, goose migrations, demo seed.
+- `internal/queue`: Postgres-backed job queue. Claims go through the `desk_claim_jobs` SECURITY DEFINER function (keyset-cursor locking, SKIP LOCKED, fencing token per claim). Handlers run inside a tenant-scoped savepoint of a row-locked transaction; completion, failure with backoff, snooze (attempt refunded), and permanent dead-letter are written in the same transaction, with a fresh-transaction fallback.
+- `internal/events`: canonical enums (roles, job kinds, escalation categories, statuses) and a compact stdlib Prometheus text registry served on the internal metrics address only.
+- `internal/config`: environment-only configuration.
+
+## Data model and tenancy
+
+Every tenant table has `tenant_id uuid NOT NULL`, RLS enabled and forced, a single `tenant_isolation` policy on `nullif(current_setting('app.tenant_id', true), '')::uuid`, `UNIQUE (tenant_id, id)` on parents, and composite foreign keys `(tenant_id, parent_id)` so cross-tenant links are impossible at the schema level.
+
+Tables: `tenants`, `users` (non-tenant, zero app grants), `memberships`, `sessions`, `integrations`, `properties`, `property_knowledge`, `guests`, `reservations`, `conversations`, `messages`, `drafts`, `action_items`, `ai_turns` (append-only for the app role), `audit_log` (append-only), `jobs`.
+
+Cross-tenant access goes only through seven narrow SECURITY DEFINER functions owned by `oryn_desk_system` (`BYPASSRLS`, pinned `search_path`, EXECUTE revoked from PUBLIC): auth user/membership/session lookup, tenant member listing, integration resolution and active listing, and job claiming.
+
+Roles: `oryn_desk_app` (NOLOGIN NOSUPERUSER NOBYPASSRLS, all app queries run as it via SET ROLE) and `oryn_desk_system` (NOLOGIN NOSUPERUSER BYPASSRLS, definer owner). The vector extension is created in `deploy/init-roles.sql` (superuser bootstrap), never in migrations, so migrations run cleanly as a non-superuser owner.
+
+## Frozen interfaces (L0)
+
+Contracts live in `interfaces.go`/`types.go` files; minimal stubs live in `stub.go` and are replaced by owning lanes without changing contracts:
+
+- `internal/pms`: `PMSAdapter`, `CredentialCipher`, `Registry`, message/reservation/property types, `VerifyWebhook`/`ParseWebhook`. Mock-first; Hostaway is P1.
+- `internal/knowledge`: `Service` (GetBundle, UpsertForm, UpsertFreeText, ImportFromPMS, AssembleContext) and `PropertyContext` with explicit access fields gated by `AccessEligible`.
+- `internal/sync`: `Service` (SyncIntegration, ReconcileAll), `SyncReport`. Note: the package name is `sync`, so import both this and stdlib `sync` with an alias where needed.
+- `internal/ai`: `Provider` (OpenAI-compatible), `Engine` (RunTurn, RunEval), `GuardrailResult`, tool types. The LLM never sets state directly; tools are allowlisted and executed server-side.
+- `internal/workflow`: `MessagingService`, `DraftService`, `ActionItemService`, `AutopilotService`, `AuditService`, `InboxService`, and dashboard view types.
+- `internal/web`: `Principal`, `PrincipalFromContext`/`WithPrincipal`, `AuthService`, `Server` (`/healthz`, internal `/metrics`, stubbed UI routes, Tabler/HTMX assets). HTMX 4 templates carry `hx-headers:inherited` on `<body>` and use `htmx:after:request` / `htmx:after:swap`.
+
+## AI and safety policy (implemented by later lanes)
+
+- Facts come from code, property knowledge, and reservation data only. Door codes, Wi-Fi credentials, and access details are released only for confirmed reservations inside the configured pre-check-in window (`PropertyContext.AccessEligible`).
+- Hard escalation categories (`complaint`, `damage`, `refund`, `safety`, `access_problem`) are enforced in code, not only in prompts.
+- A guardrail blocks ungrounded numeric, time, price, and code claims.
+- Replies respect the guest language; every turn is logged to `ai_turns`.
+
+## Auth (L1)
+
+Real users with argon2id password hashes (`store.HashPassword`), server-side sessions hashed at rest, HttpOnly SameSite cookies, CSRF on cookie-authenticated writes, roles `owner|manager|agent` enforced server-side, `is_platform_admin` flag. No shared admin token. Demo owner is seeded from env, never hardcoded for production.
+
+## Deployment and operations
+
+- Coolify Compose (`deploy/compose.yml`): build once, push to GHCR by git SHA in CI, run `migrate` as a one-shot, then `serve` and `worker` from the same image. `stop_grace_period: 90s` and json-file log rotation on both app services. Postgres is never published.
+- Runtime DB role is the non-superuser owner model; see `deploy/init-roles.sql` for the DBA bootstrap (vector extension plus pre-created roles).
+- Backups: Coolify scheduled `pg_dump` of the Postgres volume/database; restore by replaying the dump into a fresh PG19/pgvector database, then running `migrate`. Drill this before relying on it.
+- `GET /healthz` on the app port; Docker `HEALTHCHECK` runs `oryn-desk healthcheck` (distroless has no shell). Metrics are served only on `METRICS_ADDR` (default `127.0.0.1:9090`), never publicly.
+
+## Local development
+
+```
+make up       # Postgres PG19 + pgvector on localhost:15439
+make migrate
+make seed
+make test     # go vet + go test -race -shuffle=on -count=1 ./...
+make run      # serve on :8080
+make worker
+```
+
+Icons/Tabler/HTMX assets are vendored under `internal/web/static/` with licenses in `THIRD_PARTY_LICENSES.txt`.
