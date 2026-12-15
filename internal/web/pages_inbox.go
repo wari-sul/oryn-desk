@@ -1,0 +1,199 @@
+package web
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+)
+
+func (s *Server) requirePrincipal(w http.ResponseWriter, r *http.Request) *Principal {
+	p := PrincipalFromContext(r.Context())
+	if p == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return nil
+	}
+	return p
+}
+
+func parsePathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
+	id, err := uuid.Parse(r.PathValue(name))
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return uuid.Nil, false
+	}
+	return id, true
+}
+
+func validLanguage(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "es", "fr":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "en"
+	}
+}
+
+func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	data := dashboardData{Title: "Inbox", Principal: p}
+	convs, err := s.inbox.ListConversations(r.Context(), p.TenantID)
+	if err != nil {
+		data.Error = "Conversations are unavailable right now."
+	} else {
+		data.Conversations = convs
+	}
+	if len(data.Conversations) > 0 {
+		if detail, err := s.inbox.GetConversation(r.Context(), p.TenantID, data.Conversations[0].ID); err == nil {
+			d := detail
+			data.Detail = &d
+		}
+	}
+	if isHTMX(r) {
+		s.renderPartial(w, r, "inbox_main", data)
+		return
+	}
+	s.renderDashboard(w, r, "inbox.html", data)
+}
+
+func (s *Server) inboxDetailPage(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	data := dashboardData{Title: "Inbox", Principal: p}
+	if convs, err := s.inbox.ListConversations(r.Context(), p.TenantID); err == nil {
+		data.Conversations = convs
+	}
+	if detail, err := s.inbox.GetConversation(r.Context(), p.TenantID, id); err == nil {
+		d := detail
+		data.Detail = &d
+	} else {
+		data.Error = "Conversation is unavailable right now."
+	}
+	if isHTMX(r) {
+		s.renderPartial(w, r, "inbox_thread", data)
+		return
+	}
+	s.renderDashboard(w, r, "inbox.html", data)
+}
+
+func (s *Server) refreshInboxData(r *http.Request, p *Principal, convID uuid.UUID) dashboardData {
+	data := dashboardData{Title: "Inbox", Principal: p}
+	if convs, err := s.inbox.ListConversations(r.Context(), p.TenantID); err == nil {
+		data.Conversations = convs
+	}
+	if detail, err := s.inbox.GetConversation(r.Context(), p.TenantID, convID); err == nil {
+		d := detail
+		data.Detail = &d
+	}
+	return data
+}
+
+func (s *Server) inboxSimulate(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("message"))
+	if body == "" {
+		body = strings.TrimSpace(r.FormValue("body"))
+	}
+	if body == "" {
+		http.Error(w, "message is required", http.StatusBadRequest)
+		return
+	}
+	lang := validLanguage(r.FormValue("language"))
+	if _, err := s.messaging.SimulateGuestMessage(r.Context(), p.TenantID, id, body, lang); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	data := s.refreshInboxData(r, p, id)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+}
+
+func (s *Server) inboxDraftEdit(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	draftID, ok := parsePathUUID(w, r, "draftID")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("body"))
+	if body == "" {
+		body = strings.TrimSpace(r.FormValue("draft_body"))
+	}
+	if err := s.drafts.UpdateDraftBody(r.Context(), p.TenantID, draftID, p.UserID, body); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	data := s.refreshInboxData(r, p, id)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+}
+
+func (s *Server) inboxDraftApprove(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	draftID, ok := parsePathUUID(w, r, "draftID")
+	if !ok {
+		return
+	}
+	if err := s.drafts.ApproveAndEnqueueSend(r.Context(), p.TenantID, draftID, p.UserID); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	data := s.refreshInboxData(r, p, id)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+}
+
+func (s *Server) inboxDraftReject(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	draftID, ok := parsePathUUID(w, r, "draftID")
+	if !ok {
+		return
+	}
+	if err := s.drafts.RejectDraft(r.Context(), p.TenantID, draftID, p.UserID); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	data := s.refreshInboxData(r, p, id)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+}

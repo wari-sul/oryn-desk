@@ -1,0 +1,81 @@
+{{define "sandbox.html"}}{{template "layout.html" .}}{{end}}
+{{define "content"}}
+<div class="page-header d-print-none mb-3"><h2 class="page-title">Sandbox</h2></div>
+{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+
+<div class="row row-cards">
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Test an AI turn</h3></div>
+      <div class="card-body">
+        <form method="post" action="/sandbox/run" hx-post="/sandbox/run" hx-target="#sandbox-result" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <div class="mb-2">
+            <label class="form-label" for="property_id">Property</label>
+            {{if .Properties}}
+            <select class="form-select" id="property_id" name="property_id">
+              {{range .Properties}}<option value="{{.ID}}"{{if eq .ID.String $.SandboxInput.PropertyID}} selected{{end}}>{{.Name}}</option>{{end}}
+            </select>
+            {{else}}
+            <input class="form-control" id="property_id" name="property_id" value="{{.SandboxInput.PropertyID}}" placeholder="Property UUID">
+            {{end}}
+          </div>
+          <div class="mb-2">
+            <label class="form-label" for="reservation_id">Reservation (optional)</label>
+            {{if .Reservations}}
+            <select class="form-select" id="reservation_id" name="reservation_id">
+              <option value="">Select a reservation</option>
+              {{range .Reservations}}<option value="{{.ID}}"{{if eq .ID.String $.SandboxInput.ReservationID}} selected{{end}}>{{.Status}} - {{.PropertyID}}</option>{{end}}
+            </select>
+            {{else}}
+            <input class="form-control" id="reservation_id" name="reservation_id" value="{{.SandboxInput.ReservationID}}" placeholder="Reservation UUID">
+            {{end}}
+          </div>
+          <div class="mb-2">
+            <label class="form-label" for="sandbox-message">Guest message</label>
+            <textarea class="form-control" id="sandbox-message" name="message" rows="4" required>{{.SandboxInput.Message}}</textarea>
+          </div>
+          <div class="row">
+            <div class="col-md-6 mb-2">
+              <label class="form-label" for="sandbox-language">Language</label>
+              <select class="form-select" id="sandbox-language" name="language">
+                <option value="en"{{if eq .SandboxInput.Language "en"}} selected{{end}}>English (en)</option>
+                <option value="es"{{if eq .SandboxInput.Language "es"}} selected{{end}}>Spanish (es)</option>
+                <option value="fr"{{if eq .SandboxInput.Language "fr"}} selected{{end}}>French (fr)</option>
+              </select>
+            </div>
+            <div class="col-md-6 mb-2">
+              <label class="form-label" for="sandbox-tone">Host tone</label>
+              <select class="form-select" id="sandbox-tone" name="host_tone">
+                <option value="warm_professional"{{if eq .SandboxInput.HostTone "warm_professional"}} selected{{end}}>Warm professional</option>
+                <option value="concise_friendly"{{if eq .SandboxInput.HostTone "concise_friendly"}} selected{{end}}>Concise friendly</option>
+                <option value="luxury_concierge"{{if eq .SandboxInput.HostTone "luxury_concierge"}} selected{{end}}>Luxury concierge</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-check mb-3">
+            <input class="form-check-input" type="checkbox" id="pre_checkin" name="pre_checkin" value="true"{{if .SandboxInput.PreCheckin}} checked{{end}}>
+            <label class="form-check-label" for="pre_checkin">Simulate inside the pre-check-in window</label>
+          </div>
+          <button class="btn btn-primary" type="submit">Run turn</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card mt-3">
+      <div class="card-header"><h3 class="card-title mb-0">Offline eval suite</h3></div>
+      <div class="card-body">
+        <form method="post" action="/sandbox/eval" hx-post="/sandbox/eval" hx-target="#sandbox-eval-results" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <button class="btn btn-outline-primary" type="submit">Run Offline Eval Suite</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    {{template "sandbox_result" .}}
+    {{template "sandbox_eval" .}}
+  </div>
+</div>
+{{end}}

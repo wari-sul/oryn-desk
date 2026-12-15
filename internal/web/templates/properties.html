@@ -1,0 +1,7 @@
+{{define "properties.html"}}{{template "layout.html" .}}{{end}}
+{{define "content"}}
+<div class="page-header d-print-none mb-3"><h2 class="page-title">Properties</h2></div>
+{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+{{template "properties_table" .}}
+{{end}}

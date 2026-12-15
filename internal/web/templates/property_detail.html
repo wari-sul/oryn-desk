@@ -1,0 +1,116 @@
+{{define "property_detail.html"}}{{template "layout.html" .}}{{end}}
+{{define "content"}}
+{{with .Property}}
+<div class="page-header d-print-none mb-3">
+  <a href="/properties" class="small">Back to properties</a>
+  <h2 class="page-title">{{.Name}}</h2>
+  <div class="text-muted">{{.Address}}{{if .Timezone}} - {{.Timezone}}{{end}}{{if .AutopilotEnabled}} <span class="badge bg-success">Autopilot on</span>{{else}} <span class="badge bg-secondary">Autopilot off</span>{{end}}</div>
+</div>
+{{end}}
+{{if $.Error}}<div class="alert alert-warning">{{$.Error}}</div>{{end}}
+{{if $.Message}}<div class="alert alert-success">{{$.Message}}</div>{{end}}
+
+<div class="row row-cards">
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Structured knowledge</h3></div>
+      <div class="card-body">
+        <form method="post" action="/properties/{{.Property.ID}}/knowledge/form">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <div class="mb-2"><label class="form-label" for="quiet_hours">Quiet hours</label><input class="form-control" id="quiet_hours" name="quiet_hours" value="{{index .KnowledgeFields "quiet_hours"}}"></div>
+          <div class="mb-2"><label class="form-label" for="parking">Parking</label><input class="form-control" id="parking" name="parking" value="{{index .KnowledgeFields "parking"}}"></div>
+          <div class="mb-2"><label class="form-label" for="pets">Pets</label><input class="form-control" id="pets" name="pets" value="{{index .KnowledgeFields "pets"}}"></div>
+          <div class="mb-2"><label class="form-label" for="check_in_notes">Check-in notes</label><textarea class="form-control" id="check_in_notes" name="check_in_notes" rows="3">{{index .KnowledgeFields "check_in_notes"}}</textarea></div>
+          <div class="mb-2"><label class="form-label" for="amenities">Amenities</label><textarea class="form-control" id="amenities" name="amenities" rows="3">{{index .KnowledgeFields "amenities"}}</textarea></div>
+          <button class="btn btn-primary" type="submit">Save structured knowledge</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card mb-3">
+      <div class="card-header"><h3 class="card-title mb-0">Free-text SOP</h3></div>
+      <div class="card-body">
+        <form method="post" action="/properties/{{.Property.ID}}/knowledge/text">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <div class="mb-2"><label class="form-label" for="kb-title">Title</label><input class="form-control" id="kb-title" name="title" value="Standard operating notes"></div>
+          <div class="mb-2"><label class="form-label" for="free_text">SOP notes</label><textarea class="form-control" id="free_text" name="free_text" rows="8">{{.FreeText}}</textarea></div>
+          <button class="btn btn-primary" type="submit">Save SOP notes</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-header"><h3 class="card-title mb-0">Import from PMS</h3></div>
+      <div class="card-body">
+        <p class="text-muted">Pull the current listing details from the connected PMS into property knowledge.</p>
+        <form method="post" action="/properties/{{.Property.ID}}/knowledge/import">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <button class="btn btn-outline-primary" type="submit">Import from PMS</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Access and check-in window</h3></div>
+      <div class="card-body">
+        <p class="text-muted small">Door codes and Wi-Fi credentials are released only for confirmed reservations inside the pre-check-in window.</p>
+        <form method="post" action="/properties/{{.Property.ID}}/access">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          {{with .Property}}
+          <div class="mb-2"><label class="form-label" for="wifi_name">Wi-Fi name</label><input class="form-control" id="wifi_name" name="wifi_name" value="{{.WifiName}}"></div>
+          <div class="mb-2"><label class="form-label" for="wifi_password">Wi-Fi password</label><input class="form-control" id="wifi_password" name="wifi_password" type="password" autocomplete="off" value="{{.WifiPassword}}"></div>
+          <div class="mb-2"><label class="form-label" for="door_code">Door code</label><input class="form-control" id="door_code" name="door_code" autocomplete="off" value="{{.DoorCode}}"></div>
+          <div class="mb-2"><label class="form-label" for="access_instructions">Access instructions</label><textarea class="form-control" id="access_instructions" name="access_instructions" rows="3">{{.AccessInstructions}}</textarea></div>
+          <div class="row">
+            <div class="col-md-4 mb-2"><label class="form-label" for="pre_checkin_window_hours">Pre-check-in window (hours)</label><input class="form-control" id="pre_checkin_window_hours" name="pre_checkin_window_hours" type="number" min="0" value="{{.PreCheckinWindowHours}}"></div>
+            <div class="col-md-4 mb-2"><label class="form-label" for="check_in_time">Check-in time</label><input class="form-control" id="check_in_time" name="check_in_time" value="{{.CheckInTime}}"></div>
+            <div class="col-md-4 mb-2"><label class="form-label" for="check_out_time">Check-out time</label><input class="form-control" id="check_out_time" name="check_out_time" value="{{.CheckOutTime}}"></div>
+          </div>
+          {{end}}
+          <button class="btn btn-primary" type="submit">Save access settings</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Autopilot</h3></div>
+      <div class="card-body">
+        {{if .Property.AutopilotEnabled}}
+        <p><span class="badge bg-success">Autopilot on</span> Approved drafts can send without a second review step in this property flow.</p>
+        {{else}}
+        <p><span class="badge bg-secondary">Autopilot off</span> Drafts wait for host review in the inbox.</p>
+        {{end}}
+        {{with .Principal}}{{if or (eq .Role "owner") (eq .Role "manager")}}
+        {{if $.Property.AutopilotEnabled}}
+        <form method="post" action="/properties/{{$.Property.ID}}/autopilot">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="enabled" value="false">
+          <button class="btn btn-outline-danger" type="submit">Disable autopilot</button>
+        </form>
+        {{else}}
+        <form method="post" action="/properties/{{$.Property.ID}}/autopilot">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="enabled" value="true">
+          <button class="btn btn-success" type="submit">Enable autopilot</button>
+        </form>
+        {{end}}
+        {{else}}<p class="text-muted small">Only owners and managers can change autopilot.</p>{{end}}{{end}}
+      </div>
+    </div>
+    {{if .KnowledgeItems}}
+    <div class="card mt-3">
+      <div class="card-header"><h3 class="card-title mb-0">Knowledge history</h3></div>
+      <div class="list-group list-group-flush">
+        {{range .KnowledgeItems}}<div class="list-group-item"><span class="badge bg-secondary">{{.Source}}</span> {{.UpdatedAt}}{{if .FreeText}}<div class="small text-truncate">{{.FreeText}}</div>{{end}}</div>{{end}}
+      </div>
+    </div>
+    {{end}}
+  </div>
+</div>
+{{end}}

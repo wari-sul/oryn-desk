@@ -1,0 +1,343 @@
+package web
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/wari-sul/oryn-desk/internal/store"
+)
+
+type propertyView struct {
+	ID                    uuid.UUID
+	IntegrationID         *uuid.UUID
+	ExternalID            *string
+	Name                  string
+	Address               string
+	Timezone              string
+	CheckInTime           string
+	CheckOutTime          string
+	PreCheckinWindowHours int32
+	AutopilotEnabled      bool
+	HostTone              string
+	WifiName              string
+	WifiPassword          string
+	DoorCode              string
+	AccessInstructions    string
+}
+
+func (s *Server) listProperties(ctx context.Context, tenantID uuid.UUID) ([]propertyView, error) {
+	if s.pool == nil {
+		return nil, nil
+	}
+	var out []propertyView
+	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT id, integration_id, external_id, name, address, timezone,
+			       check_in_time, check_out_time, pre_checkin_window_hours,
+			       autopilot_enabled, host_tone, wifi_name, wifi_password,
+			       door_code, access_instructions
+			FROM properties ORDER BY name`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v propertyView
+			if err := rows.Scan(&v.ID, &v.IntegrationID, &v.ExternalID, &v.Name,
+				&v.Address, &v.Timezone, &v.CheckInTime, &v.CheckOutTime,
+				&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.HostTone,
+				&v.WifiName, &v.WifiPassword, &v.DoorCode, &v.AccessInstructions); err != nil {
+				return err
+			}
+			out = append(out, v)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *Server) getProperty(ctx context.Context, tenantID, id uuid.UUID) (*propertyView, error) {
+	if s.pool == nil {
+		return &propertyView{
+			ID: id, Name: "Property", Timezone: "UTC",
+			CheckInTime: "15:00", CheckOutTime: "11:00",
+			PreCheckinWindowHours: int32(s.cfg.PreCheckinDefaultHrs),
+			HostTone:              "warm_professional",
+		}, nil
+	}
+	var out *propertyView
+	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		var v propertyView
+		err := tx.QueryRow(ctx, `
+			SELECT id, integration_id, external_id, name, address, timezone,
+			       check_in_time, check_out_time, pre_checkin_window_hours,
+			       autopilot_enabled, host_tone, wifi_name, wifi_password,
+			       door_code, access_instructions
+			FROM properties WHERE id = $1`, id).Scan(
+			&v.ID, &v.IntegrationID, &v.ExternalID, &v.Name, &v.Address,
+			&v.Timezone, &v.CheckInTime, &v.CheckOutTime,
+			&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.HostTone,
+			&v.WifiName, &v.WifiPassword, &v.DoorCode, &v.AccessInstructions)
+		if err == pgx.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out = &v
+		return nil
+	})
+	return out, err
+}
+
+func knowledgeFieldsFromBundle(items []structFields) map[string]string {
+	out := map[string]string{}
+	for _, it := range items {
+		var m map[string]any
+		if len(it.Fields) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(it.Fields, &m); err != nil {
+			continue
+		}
+		for k, v := range m {
+			out[k] = fmt.Sprint(v)
+		}
+	}
+	return out
+}
+
+type structFields struct {
+	Fields json.RawMessage
+}
+
+func (s *Server) propertiesPage(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	data := dashboardData{Title: "Properties", Principal: p}
+	props, err := s.listProperties(r.Context(), p.TenantID)
+	if err != nil {
+		data.Error = "Properties are unavailable right now."
+	} else {
+		data.Properties = props
+	}
+	if isHTMX(r) {
+		s.renderPartial(w, r, "properties_table", data)
+		return
+	}
+	s.renderDashboard(w, r, "properties.html", data)
+}
+
+func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	prop, err := s.getProperty(r.Context(), p.TenantID, id)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if prop == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	data := dashboardData{Title: prop.Name, Principal: p, Property: prop}
+	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
+		data.KnowledgeItems = bundle.Items
+		var items []structFields
+		for _, it := range bundle.Items {
+			items = append(items, structFields{Fields: it.Fields})
+			if it.Source == "free_text" && it.FreeText != "" && data.FreeText == "" {
+				data.FreeText = it.FreeText
+			}
+			if data.FreeText == "" && it.FreeText != "" {
+				data.FreeText = it.FreeText
+			}
+		}
+		data.KnowledgeFields = knowledgeFieldsFromBundle(items)
+	}
+	s.renderDashboard(w, r, "property_detail.html", data)
+}
+
+func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	fields := map[string]string{
+		"quiet_hours":    strings.TrimSpace(r.FormValue("quiet_hours")),
+		"parking":        strings.TrimSpace(r.FormValue("parking")),
+		"pets":           strings.TrimSpace(r.FormValue("pets")),
+		"check_in_notes": strings.TrimSpace(r.FormValue("check_in_notes")),
+		"amenities":      strings.TrimSpace(r.FormValue("amenities")),
+	}
+	raw, _ := json.Marshal(fields)
+	title := strings.TrimSpace(r.FormValue("title"))
+	if title == "" {
+		title = "Property knowledge"
+	}
+	if err := s.knowledge.UpsertForm(r.Context(), p.TenantID, id, raw, title); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	text := strings.TrimSpace(r.FormValue("free_text"))
+	if text == "" {
+		text = strings.TrimSpace(r.FormValue("text"))
+	}
+	if text == "" {
+		text = strings.TrimSpace(r.FormValue("body"))
+	}
+	title := strings.TrimSpace(r.FormValue("title"))
+	if err := s.knowledge.UpsertFreeText(r.Context(), p.TenantID, id, text, title); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	raw := json.RawMessage(`{"source":"pms_import"}`)
+	if err := s.knowledge.ImportFromPMS(r.Context(), p.TenantID, id, raw); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	hours := int64(-1)
+	if v := strings.TrimSpace(r.FormValue("pre_checkin_window_hours")); v != "" {
+		n, err := strconv.ParseInt(v, 10, 32)
+		if err != nil || n < 0 {
+			http.Error(w, "pre_checkin_window_hours must be a non-negative integer", http.StatusBadRequest)
+			return
+		}
+		hours = n
+	}
+	if s.pool != nil {
+		notFound := false
+		err := store.WithTenantTx(r.Context(), s.pool, p.TenantID, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(r.Context(), `
+				UPDATE properties SET
+					wifi_name = $1,
+					wifi_password = $2,
+					door_code = $3,
+					access_instructions = $4,
+					pre_checkin_window_hours = CASE WHEN $5 < 0 THEN pre_checkin_window_hours ELSE $5::int END,
+					check_in_time = CASE WHEN $6 = '' THEN check_in_time ELSE $6 END,
+					check_out_time = CASE WHEN $7 = '' THEN check_out_time ELSE $7 END,
+					updated_at = now()
+				WHERE id = $8`,
+				r.FormValue("wifi_name"), r.FormValue("wifi_password"),
+				r.FormValue("door_code"), r.FormValue("access_instructions"),
+				hours, strings.TrimSpace(r.FormValue("check_in_time")),
+				strings.TrimSpace(r.FormValue("check_out_time")), id)
+			if err == nil && tag.RowsAffected() == 0 {
+				notFound = true
+			}
+			return err
+		})
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		if notFound {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+	}
+	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+func parseBoolValue(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) propertyAutopilot(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	enabled := false
+	if _, present := r.PostForm["enabled"]; present {
+		enabled = parseBoolValue(r.FormValue("enabled"))
+	} else if _, present := r.PostForm["autopilot_enabled"]; present {
+		enabled = parseBoolValue(r.FormValue("autopilot_enabled"))
+	}
+	if err := s.autopilot.SetAutopilot(r.Context(), p.TenantID, id, p.UserID, enabled); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+}

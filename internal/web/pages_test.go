@@ -1,0 +1,717 @@
+package web_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/config"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/pms"
+	"github.com/wari-sul/oryn-desk/internal/queue"
+	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
+	"github.com/wari-sul/oryn-desk/internal/web"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
+)
+
+var (
+	testTenantID = uuid.MustParse("11111111-1111-4111-8111-111111111111")
+	testUserID   = uuid.MustParse("22222222-2222-4222-8222-222222222222")
+	testConvID   = uuid.MustParse("33333333-3333-4333-8333-333333333333")
+	testDraftID  = uuid.MustParse("44444444-4444-4444-8444-444444444444")
+	testPropID   = uuid.MustParse("55555555-5555-4555-8555-555555555555")
+	testActionID = uuid.MustParse("66666666-6666-4666-8666-666666666666")
+	testMsgID    = uuid.MustParse("77777777-7777-4777-8777-777777777777")
+)
+
+func ownerPrincipal() *web.Principal {
+	return &web.Principal{
+		UserID: testUserID, TenantID: testTenantID,
+		TenantName: "Demo Homes", TenantSlug: "demo-homes",
+		Email: "owner@example.com", Name: "Olivia Owner",
+		Role: "owner", CSRFToken: "test-csrf-token",
+	}
+}
+func agentPrincipal() *web.Principal {
+	p := ownerPrincipal()
+	p.Role = "agent"
+	p.Email = "agent@example.com"
+	return p
+}
+
+// Mocks
+
+type mockAuth struct{}
+
+func (mockAuth) Login(context.Context, string, string) (*web.Principal, string, error) {
+	return ownerPrincipal(), "tok", nil
+}
+func (mockAuth) PrincipalForToken(context.Context, string) (*web.Principal, error) {
+	return ownerPrincipal(), nil
+}
+func (mockAuth) Logout(context.Context, string) error { return nil }
+func (mockAuth) ListMemberships(context.Context, uuid.UUID) ([]web.MembershipInfo, error) {
+	return []web.MembershipInfo{
+		{TenantID: testTenantID, TenantName: "Demo Homes", TenantSlug: "demo-homes", Role: "owner"},
+		{TenantID: uuid.MustParse("88888888-8888-4888-8888-888888888888"), TenantName: "Second Homes", TenantSlug: "second-homes", Role: "manager"},
+	}, nil
+}
+func (mockAuth) SwitchTenant(context.Context, string, uuid.UUID) (*web.Principal, string, error) {
+	return ownerPrincipal(), "tok2", nil
+}
+
+type mockAdapter struct{}
+
+func (mockAdapter) Provider() string { return "mock" }
+func (mockAdapter) FetchProperties(context.Context, map[string]any) ([]pms.PMSProperty, map[string]any, error) {
+	return nil, nil, nil
+}
+func (mockAdapter) FetchReservations(context.Context, map[string]any) ([]pms.PMSReservation, map[string]any, error) {
+	return nil, nil, nil
+}
+func (mockAdapter) FetchGuests(context.Context, map[string]any) ([]pms.PMSGuest, map[string]any, error) {
+	return nil, nil, nil
+}
+func (mockAdapter) FetchMessages(context.Context, map[string]any) ([]pms.PMSMessage, map[string]any, error) {
+	return nil, nil, nil
+}
+func (mockAdapter) SendMessage(context.Context, pms.SendMessageRequest) (pms.SendMessageResponse, error) {
+	return pms.SendMessageResponse{ExternalID: "ext-1"}, nil
+}
+func (mockAdapter) VerifyWebhook(context.Context, []byte, string, string) (bool, error) {
+	return true, nil
+}
+func (mockAdapter) ParseWebhook(context.Context, []byte) (pms.WebhookEvent, error) {
+	return pms.WebhookEvent{}, nil
+}
+
+type mockRegistry struct{}
+
+func (mockRegistry) Get(string) (pms.PMSAdapter, error) { return mockAdapter{}, nil }
+
+type mockKnowledge struct {
+	mu            sync.Mutex
+	formCalls     int
+	textCalls     int
+	importCalls   int
+	lastFreeText  string
+	lastFormField string
+}
+
+func (m *mockKnowledge) GetBundle(context.Context, uuid.UUID, uuid.UUID) (knowledge.KnowledgeBundle, error) {
+	fields, _ := json.Marshal(map[string]string{
+		"quiet_hours": "22:00-08:00", "parking": "Garage spot 1", "pets": "No pets",
+		"check_in_notes": "Use side door", "amenities": "Pool, kitchen",
+	})
+	return knowledge.KnowledgeBundle{
+		PropertyID: testPropID,
+		Items: []knowledge.StructuredKnowledge{
+			{Source: "form", Fields: fields, UpdatedAt: time.Now()},
+			{Source: "free_text", FreeText: "SOP: greet guests at arrival.", UpdatedAt: time.Now()},
+		},
+	}, nil
+}
+func (m *mockKnowledge) UpsertForm(_ context.Context, _, _ uuid.UUID, fields json.RawMessage, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.formCalls++
+	m.lastFormField = string(fields)
+	return nil
+}
+func (m *mockKnowledge) UpsertFreeText(_ context.Context, _, _ uuid.UUID, freeText, _ string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.textCalls++
+	m.lastFreeText = freeText
+	return nil
+}
+func (m *mockKnowledge) ImportFromPMS(context.Context, uuid.UUID, uuid.UUID, json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.importCalls++
+	return nil
+}
+func (m *mockKnowledge) AssembleContext(_ context.Context, _ uuid.UUID, propID uuid.UUID, _ *uuid.UUID, _ time.Time) (knowledge.PropertyContext, error) {
+	return knowledge.PropertyContext{
+		PropertyID: propID, PropertyName: "Test Villa", HostTone: "warm_professional",
+		GuestLanguage: "en", AccessEligible: true, DoorCode: "4242",
+		WifiName: "VillaWifi", WifiPassword: "secret-wifi", AccessInstructions: "Side gate",
+	}, nil
+}
+
+type mockSync struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (m *mockSync) SyncIntegration(context.Context, uuid.UUID, uuid.UUID) (syncsvc.SyncReport, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	return syncsvc.SyncReport{Properties: 2, Reservations: 3, Guests: 2, Messages: 4, Skipped: 1}, nil
+}
+func (m *mockSync) ReconcileAll(context.Context) ([]syncsvc.SyncReport, error) {
+	return []syncsvc.SyncReport{{Properties: 2}}, nil
+}
+
+type mockAI struct {
+	mu      sync.Mutex
+	lastReq ai.TurnRequest
+	runs    int
+	evals   int
+}
+
+func (m *mockAI) RunTurn(_ context.Context, req ai.TurnRequest) (ai.TurnResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runs++
+	m.lastReq = req
+	escalated := strings.Contains(strings.ToLower(req.GuestMessage), "damage")
+	cat := ""
+	if escalated {
+		cat = "damage"
+	}
+	return ai.TurnResult{
+		DraftBody: "Thanks for your message. Check-in is at 15:00 from the property notes.",
+		Model:     "fake-model", LatencyMs: 12, PromptTokens: 20, CompletionTokens: 8,
+		Guardrail:          ai.GuardrailResult{Allowed: true, Escalated: escalated, EscalationCategory: cat},
+		Escalated:          escalated,
+		EscalationCategory: cat,
+	}, nil
+}
+func (m *mockAI) RunEval(_ context.Context, cases []ai.EvalCase) ([]ai.EvalResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.evals++
+	var out []ai.EvalResult
+	for _, c := range cases {
+		out = append(out, ai.EvalResult{
+			Case: c, Passed: true, Detail: "passed",
+			Turn: ai.TurnResult{DraftBody: "Grounded draft for " + c.Name, Model: "fake-model"},
+		})
+	}
+	return out, nil
+}
+
+type mockMessaging struct {
+	mu        sync.Mutex
+	simCalls  int
+	lastBody  string
+	lastLang  string
+	webhookOK bool
+}
+
+func (m *mockMessaging) HandleWebhook(_ context.Context, _, sig string, _ []byte) (workflow.IngestResult, error) {
+	if sig != "valid-sig" {
+		return workflow.IngestResult{}, fmt.Errorf("invalid signature")
+	}
+	return workflow.IngestResult{MessageID: testMsgID, ConversationID: testConvID, Duplicate: false}, nil
+}
+func (m *mockMessaging) IngestWebhook(context.Context, uuid.UUID, pms.WebhookEvent) error { return nil }
+func (m *mockMessaging) SimulateGuestMessage(_ context.Context, _, _ uuid.UUID, body, lang string) (uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.simCalls++
+	m.lastBody = body
+	m.lastLang = lang
+	return testMsgID, nil
+}
+func (m *mockMessaging) HandleGenerateDraftJob(context.Context, pgx.Tx, queue.Job) error { return nil }
+func (m *mockMessaging) HandleSendMessageJob(context.Context, pgx.Tx, queue.Job) error   { return nil }
+func (m *mockMessaging) HandleSyncIntegrationJob(context.Context, pgx.Tx, queue.Job) error {
+	return nil
+}
+
+type mockDrafts struct {
+	mu       sync.Mutex
+	edits    int
+	approves int
+	rejects  int
+	lastBody string
+}
+
+func (m *mockDrafts) ListDrafts(context.Context, uuid.UUID, uuid.UUID) ([]workflow.DraftView, error) {
+	return nil, nil
+}
+func (m *mockDrafts) UpdateDraftBody(_ context.Context, _, _, _ uuid.UUID, body string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.edits++
+	m.lastBody = body
+	return nil
+}
+func (m *mockDrafts) ApproveAndEnqueueSend(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.approves++
+	return nil
+}
+func (m *mockDrafts) RejectDraft(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rejects++
+	return nil
+}
+
+type mockActions struct {
+	mu       sync.Mutex
+	resolves int
+	reopens  int
+}
+
+func (m *mockActions) ListActionItems(_ context.Context, _ uuid.UUID, openOnly bool) ([]workflow.ActionItemView, error) {
+	items := []workflow.ActionItemView{{
+		ID: testActionID, PropertyName: "Test Villa", Kind: "damage", Title: "Check bathroom damage",
+		Details: "Guest reported damage", Priority: "high", Status: "open", CreatedAt: time.Now(),
+	}}
+	if !openOnly {
+		items = append(items, workflow.ActionItemView{
+			ID: uuid.MustParse("99999999-9999-4999-8999-999999999999"), Title: "Old resolved item",
+			Priority: "low", Status: "done", CreatedAt: time.Now(),
+		})
+	}
+	return items, nil
+}
+func (m *mockActions) CreateActionItem(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *uuid.UUID, string, string, string, string) (uuid.UUID, error) {
+	return testActionID, nil
+}
+func (m *mockActions) ResolveActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resolves++
+	return nil
+}
+func (m *mockActions) ReopenActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reopens++
+	return nil
+}
+
+type mockAutopilot struct {
+	mu      sync.Mutex
+	calls   int
+	enabled bool
+}
+
+func (m *mockAutopilot) SetAutopilot(_ context.Context, _, _, _ uuid.UUID, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls++
+	m.enabled = enabled
+	return nil
+}
+
+type mockAudit struct {
+	mu      sync.Mutex
+	records int
+}
+
+func (m *mockAudit) Record(context.Context, uuid.UUID, *uuid.UUID, string, string, json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records++
+	return nil
+}
+func (m *mockAudit) ListAudit(context.Context, uuid.UUID, int) ([]workflow.AuditEntryView, error) {
+	return []workflow.AuditEntryView{{
+		ID: uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), Action: "settings.tone",
+		Target: "tenant", CreatedAt: time.Now(), Metadata: json.RawMessage(`{}`),
+	}}, nil
+}
+
+type mockInbox struct{}
+
+func (mockInbox) ListConversations(context.Context, uuid.UUID) ([]workflow.ConversationSummary, error) {
+	return []workflow.ConversationSummary{{
+		ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
+		LastMessage: "What time is check-in?", PendingDrafts: 1, OpenActionItems: 1,
+	}}, nil
+}
+func (mockInbox) GetConversation(context.Context, uuid.UUID, uuid.UUID) (workflow.ConversationDetail, error) {
+	checkIn := time.Now().Add(24 * time.Hour)
+	checkOut := checkIn.Add(48 * time.Hour)
+	return workflow.ConversationDetail{
+		Conversation: workflow.ConversationSummary{
+			ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
+		},
+		PropertyID: testPropID, ReservationStatus: "confirmed", CheckIn: &checkIn, CheckOut: &checkOut,
+		Messages: []workflow.MessageView{{
+			ID: testMsgID, Direction: "inbound", Author: "guest", Body: "What time is check-in?",
+			Language: "en", CreatedAt: time.Now(),
+		}},
+		Drafts: []workflow.DraftView{{
+			ID: testDraftID, ConversationID: testConvID, Status: "draft",
+			Body: "Check-in is at 15:00.", Model: "fake-model", CreatedBy: "ai",
+			Escalated: true, EscalationCategory: "damage", GuardrailTripped: true, CreatedAt: time.Now(),
+		}},
+		Actions: []workflow.ActionItemView{{
+			ID: testActionID, Title: "Check bathroom damage", Priority: "high", Status: "open",
+		}},
+	}, nil
+}
+
+// Middleware mirrors L1 expectations for tests.
+func testRequireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if web.PrincipalFromContext(r.Context()) == nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+func testRequireRole(roles ...string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := web.PrincipalFromContext(r.Context())
+			if p == nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			for _, role := range roles {
+				if p.Role == role {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			http.Error(w, "forbidden", http.StatusForbidden)
+		})
+	}
+}
+func testRequireCSRF(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := web.PrincipalFromContext(r.Context())
+		if p == nil {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		tok := r.Header.Get("X-CSRF-Token")
+		if tok == "" {
+			tok = r.FormValue("csrf_token")
+		}
+		if tok == "" || tok != p.CSRFToken {
+			http.Error(w, "csrf", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type harness struct {
+	handler   http.Handler
+	knowledge *mockKnowledge
+	sync      *mockSync
+	ai        *mockAI
+	messaging *mockMessaging
+	drafts    *mockDrafts
+	actions   *mockActions
+	autopilot *mockAutopilot
+	audit     *mockAudit
+}
+
+func newHarness(t *testing.T, mockEnabled bool) *harness {
+	t.Helper()
+	h := &harness{
+		knowledge: &mockKnowledge{}, sync: &mockSync{}, ai: &mockAI{},
+		messaging: &mockMessaging{}, drafts: &mockDrafts{}, actions: &mockActions{},
+		autopilot: &mockAutopilot{}, audit: &mockAudit{},
+	}
+	srv, err := web.NewServer(web.Deps{
+		Config:    config.Config{MockPMSEnabled: mockEnabled, PreCheckinDefaultHrs: 24},
+		Auth:      mockAuth{},
+		PMS:       mockRegistry{},
+		Knowledge: h.knowledge,
+		Sync:      h.sync,
+		AI:        h.ai,
+		Messaging: h.messaging,
+		Drafts:    h.drafts,
+		Actions:   h.actions,
+		Autopilot: h.autopilot,
+		Audit:     h.audit,
+		Inbox:     mockInbox{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	srv.RegisterDashboardRoutes(mux, testRequireAuth, testRequireRole, testRequireCSRF)
+	h.handler = mux
+	return h
+}
+
+func (h *harness) do(t *testing.T, method, path string, p *web.Principal, form url.Values, csrf bool, htmx bool) *httptest.ResponseRecorder {
+	t.Helper()
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req := httptest.NewRequest(method, path, body)
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if p != nil {
+		req = req.WithContext(web.WithPrincipal(req.Context(), p))
+		if csrf {
+			req.Header.Set("X-CSRF-Token", p.CSRFToken)
+		}
+	}
+	if htmx {
+		req.Header.Set("HX-Request", "true")
+	}
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func formWithCSRF(vals url.Values) url.Values {
+	if vals == nil {
+		vals = url.Values{}
+	}
+	vals.Set("csrf_token", "test-csrf-token")
+	return vals
+}
+
+func TestDashboardPagesRender(t *testing.T) {
+	h := newHarness(t, true)
+	p := ownerPrincipal()
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/inbox", "Alex Guest"},
+		{"/inbox/" + testConvID.String(), "Simulate guest message"},
+		{"/properties", "Properties"},
+		{"/properties/" + testPropID.String(), "quiet_hours"},
+		{"/properties/" + testPropID.String(), "Import from PMS"},
+		{"/action-items", "Check bathroom damage"},
+		{"/action-items?filter=all", "Old resolved item"},
+		{"/settings", "warm_professional"},
+		{"/settings", "settings.tone"},
+		{"/sandbox", "Run Offline Eval Suite"},
+	}
+	for _, tc := range cases {
+		rec := h.do(t, "GET", tc.path, p, nil, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d body=%s", tc.path, rec.Code, rec.Body.String()[:min(400, len(rec.Body.String()))])
+		}
+		body := rec.Body.String()
+		for _, want := range []string{`hx-headers:inherited='{"X-CSRF-Token":`, `name="csrf_token"`, "tabler.min.css", tc.want} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("GET %s missing %q", tc.path, want)
+			}
+		}
+	}
+	// Unauthenticated is rejected by requireAuth wiring.
+	rec := h.do(t, "GET", "/inbox", nil, nil, false, false)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth inbox = %d, want 401", rec.Code)
+	}
+}
+
+func TestDashboardPostsCSRFAndRoles(t *testing.T) {
+	owner := ownerPrincipal()
+	agent := agentPrincipal()
+
+	t.Run("approve rejects missing csrf", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+testDraftID.String()+"/approve", owner, url.Values{}, false, false)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("code=%d want 403 body=%s", rec.Code, rec.Body.String())
+		}
+		if h.drafts.approves != 0 {
+			t.Fatalf("approve called %d times", h.drafts.approves)
+		}
+	})
+	t.Run("approve succeeds plain and htmx", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+testDraftID.String()+"/approve", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("plain approve=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if h.drafts.approves != 1 {
+			t.Fatalf("approves=%d", h.drafts.approves)
+		}
+		rec = h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+testDraftID.String()+"/approve", owner, formWithCSRF(nil), false, true)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Guardrail warning") {
+			t.Fatalf("htmx approve=%d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		}
+	})
+	t.Run("edit reject simulate", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+testDraftID.String()+"/edit", owner, formWithCSRF(url.Values{"body": {"Edited reply"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.drafts.lastBody != "Edited reply" {
+			t.Fatalf("edit=%d last=%q", rec.Code, h.drafts.lastBody)
+		}
+		rec = h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+testDraftID.String()+"/reject", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusSeeOther || h.drafts.rejects != 1 {
+			t.Fatalf("reject=%d rejects=%d", rec.Code, h.drafts.rejects)
+		}
+		rec = h.do(t, "POST", "/inbox/"+testConvID.String()+"/simulate", owner, formWithCSRF(url.Values{"message": {"Hola"}, "language": {"es"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.messaging.simCalls != 1 || h.messaging.lastLang != "es" {
+			t.Fatalf("simulate=%d calls=%d lang=%q", rec.Code, h.messaging.simCalls, h.messaging.lastLang)
+		}
+	})
+	t.Run("autopilot role gate", func(t *testing.T) {
+		h := newHarness(t, true)
+		path := "/properties/" + testPropID.String() + "/autopilot"
+		rec := h.do(t, "POST", path, agent, formWithCSRF(url.Values{"enabled": {"true"}}), false, false)
+		if rec.Code != http.StatusForbidden || h.autopilot.calls != 0 {
+			t.Fatalf("agent autopilot=%d calls=%d", rec.Code, h.autopilot.calls)
+		}
+		rec = h.do(t, "POST", path, owner, formWithCSRF(url.Values{"enabled": {"true"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.autopilot.calls != 1 || !h.autopilot.enabled {
+			t.Fatalf("owner autopilot=%d calls=%d enabled=%v", rec.Code, h.autopilot.calls, h.autopilot.enabled)
+		}
+	})
+	t.Run("knowledge access and settings posts", func(t *testing.T) {
+		h := newHarness(t, true)
+		base := "/properties/" + testPropID.String()
+		rec := h.do(t, "POST", base+"/knowledge/form", owner, formWithCSRF(url.Values{"quiet_hours": {"22:00-08:00"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.knowledge.formCalls != 1 {
+			t.Fatalf("knowledge form=%d calls=%d", rec.Code, h.knowledge.formCalls)
+		}
+		rec = h.do(t, "POST", base+"/knowledge/text", owner, formWithCSRF(url.Values{"free_text": {"SOP text"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.knowledge.lastFreeText != "SOP text" {
+			t.Fatalf("knowledge text=%d last=%q", rec.Code, h.knowledge.lastFreeText)
+		}
+		rec = h.do(t, "POST", base+"/knowledge/import", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusSeeOther || h.knowledge.importCalls != 1 {
+			t.Fatalf("knowledge import=%d calls=%d", rec.Code, h.knowledge.importCalls)
+		}
+		rec = h.do(t, "POST", base+"/access", agent, formWithCSRF(url.Values{"wifi_name": {"Villa"}}), false, false)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent access=%d want 403", rec.Code)
+		}
+		rec = h.do(t, "POST", base+"/access", owner, formWithCSRF(url.Values{"wifi_name": {"Villa"}, "pre_checkin_window_hours": {"12"}}), false, false)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("access=%d body=%s", rec.Code, rec.Body.String())
+		}
+		rec = h.do(t, "POST", "/settings/sync", agent, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent sync=%d want 403", rec.Code)
+		}
+		rec = h.do(t, "POST", "/settings/sync", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusSeeOther || h.sync.calls != 1 {
+			t.Fatalf("sync=%d calls=%d", rec.Code, h.sync.calls)
+		}
+		rec = h.do(t, "POST", "/settings/tone", agent, formWithCSRF(url.Values{"host_tone": {"concise_friendly"}}), false, false)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent tone=%d want 403", rec.Code)
+		}
+		rec = h.do(t, "POST", "/settings/tone", owner, formWithCSRF(url.Values{"host_tone": {"concise_friendly"}}), false, false)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("tone=%d", rec.Code)
+		}
+	})
+	t.Run("action items resolve reopen", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/action-items/"+testActionID.String()+"/resolve", agent, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusSeeOther || h.actions.resolves != 1 {
+			t.Fatalf("resolve=%d resolves=%d", rec.Code, h.actions.resolves)
+		}
+		rec = h.do(t, "POST", "/action-items/"+testActionID.String()+"/reopen", agent, formWithCSRF(nil), false, true)
+		if rec.Code != http.StatusOK || h.actions.reopens != 1 {
+			t.Fatalf("reopen htmx=%d reopens=%d", rec.Code, h.actions.reopens)
+		}
+		// Filter=all is preserved through an HTMX resolve: the done seed item stays listed.
+		rec = h.do(t, "POST", "/action-items/"+testActionID.String()+"/resolve", agent, formWithCSRF(url.Values{"filter": {"all"}}), false, true)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Old resolved item") {
+			t.Fatalf("resolve filter=all htmx=%d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		}
+		if !strings.Contains(rec.Body.String(), `name="filter" value="all"`) {
+			t.Fatalf("resolve filter=all partial missing preserved filter field")
+		}
+	})
+	t.Run("sandbox run and eval", func(t *testing.T) {
+		h := newHarness(t, true)
+		form := formWithCSRF(url.Values{
+			"property_id": {testPropID.String()}, "message": {"What time is check-in?"},
+			"language": {"es"}, "host_tone": {"warm_professional"}, "pre_checkin": {"true"},
+		})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Grounded draft") {
+			t.Fatalf("sandbox run=%d body=%s", rec.Code, rec.Body.String()[:min(500, len(rec.Body.String()))])
+		}
+		if !h.ai.lastReq.Context.AccessEligible {
+			t.Fatalf("pre_checkin toggle did not set AccessEligible")
+		}
+		// Outside window clears access fields passed to the engine.
+		form2 := formWithCSRF(url.Values{"property_id": {testPropID.String()}, "message": {"door code?"}})
+		rec = h.do(t, "POST", "/sandbox/run", owner, form2, false, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox htmx=%d", rec.Code)
+		}
+		if h.ai.lastReq.Context.AccessEligible || h.ai.lastReq.Context.DoorCode != "" {
+			t.Fatalf("outside window leaked access: eligible=%v code=%q", h.ai.lastReq.Context.AccessEligible, h.ai.lastReq.Context.DoorCode)
+		}
+		rec = h.do(t, "POST", "/sandbox/eval", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Pass") || h.ai.evals != 1 {
+			t.Fatalf("eval=%d evals=%d body=%s", rec.Code, h.ai.evals, rec.Body.String()[:min(400, len(rec.Body.String()))])
+		}
+	})
+}
+
+func TestMockWebhook(t *testing.T) {
+	owner := ownerPrincipal()
+	_ = owner
+	t.Run("disabled returns 404", func(t *testing.T) {
+		h := newHarness(t, false)
+		req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(`{"type":"message"}`))
+		req.Header.Set("X-ORYN-Signature", "valid-sig")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("code=%d want 404", rec.Code)
+		}
+	})
+	t.Run("bad signature 401", func(t *testing.T) {
+		h := newHarness(t, true)
+		req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(`{"type":"message"}`))
+		req.Header.Set("X-ORYN-Signature", "bad")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("code=%d want 401 body=%s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("valid signature 202 json", func(t *testing.T) {
+		h := newHarness(t, true)
+		req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(`{"type":"message","body":"hi"}`))
+		req.Header.Set("X-ORYN-Signature", "valid-sig")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("code=%d want 202 body=%s", rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("json: %v body=%s", err, rec.Body.String())
+		}
+		if out["message_id"] != testMsgID.String() || out["conversation_id"] != testConvID.String() || out["duplicate"] != false {
+			t.Fatalf("unexpected json %v", out)
+		}
+	})
+	t.Run("oversized body 413", func(t *testing.T) {
+		h := newHarness(t, true)
+		req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(strings.Repeat("x", (10<<20)+1)))
+		req.Header.Set("X-ORYN-Signature", "valid-sig")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("code=%d want 413", rec.Code)
+		}
+	})
+}

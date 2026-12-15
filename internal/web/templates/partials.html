@@ -1,0 +1,240 @@
+{{define "inbox_main"}}
+<div class="row" id="inbox-main">
+  <div class="col-lg-4">{{template "conversation_list" .}}</div>
+  <div class="col-lg-8">{{template "inbox_thread" .}}</div>
+</div>
+{{end}}
+
+{{define "conversation_list"}}
+<div class="card" id="conversation-list">
+  <div class="card-header"><h3 class="card-title mb-0">Conversations</h3></div>
+  <div class="list-group list-group-flush">
+    {{range .Conversations}}
+    <a class="list-group-item list-group-item-action" href="/inbox/{{.ID}}" hx-get="/inbox/{{.ID}}" hx-target="#inbox-thread" hx-swap="outerHTML" hx-push-url="true">
+      <div class="d-flex justify-content-between">
+        <strong>{{.GuestName}}</strong>
+        {{if .PendingDrafts}}<span class="badge bg-warning">{{.PendingDrafts}} draft</span>{{end}}
+        {{if .OpenActionItems}}<span class="badge bg-danger">{{.OpenActionItems}} action</span>{{end}}
+      </div>
+      <div class="text-muted small">{{.PropertyName}} - {{.Status}}</div>
+      <div class="text-truncate">{{.LastMessage}}</div>
+    </a>
+    {{else}}
+    <div class="list-group-item text-muted">No conversations yet.</div>
+    {{end}}
+  </div>
+</div>
+{{end}}
+
+{{define "inbox_thread"}}
+<div class="card" id="inbox-thread">
+  {{if .Error}}<div class="alert alert-danger">{{.Error}}</div>{{end}}
+  {{if .Detail}}
+  <div class="card-header">
+    <h3 class="card-title mb-0">{{.Detail.Conversation.GuestName}}</h3>
+    <span class="badge bg-secondary ms-2">{{.Detail.Conversation.Status}}</span>
+    {{if .Detail.AutopilotEnabled}}<span class="badge bg-success ms-1">Autopilot on</span>{{end}}
+  </div>
+  <div class="card-body">
+    <div class="card card-sm mb-3 reservation-context">
+      <div class="card-body">
+        <h4 class="card-title">Reservation</h4>
+        <dl class="row mb-0 small">
+          <dt class="col-4">Property</dt><dd class="col-8">{{.Detail.Conversation.PropertyName}}</dd>
+          <dt class="col-4">Status</dt><dd class="col-8">{{.Detail.ReservationStatus}}</dd>
+          <dt class="col-4">Check-in</dt><dd class="col-8">{{if .Detail.CheckIn}}{{.Detail.CheckIn}}{{else}}-{{end}}</dd>
+          <dt class="col-4">Check-out</dt><dd class="col-8">{{if .Detail.CheckOut}}{{.Detail.CheckOut}}{{else}}-{{end}}</dd>
+          <dt class="col-4">Guest</dt><dd class="col-8">{{.Detail.Conversation.GuestName}}</dd>
+        </dl>
+      </div>
+    </div>
+
+    <h4>Thread</h4>
+    <div class="thread mb-3">
+      {{range .Detail.Messages}}
+      <div class="message message-{{.Direction}} mb-2">
+        <div class="small text-muted">{{.Author}} - {{.Direction}} - {{.CreatedAt}}{{if .Language}} - {{.Language}}{{end}}</div>
+        <div>{{.Body}}</div>
+      </div>
+      {{else}}<p class="text-muted">No messages in this thread yet.</p>{{end}}
+    </div>
+
+    <h4>Drafts for review</h4>
+    {{range .Detail.Drafts}}
+    <div class="card draft-card mb-3" id="draft-{{.ID}}">
+      <div class="card-body">
+        <div class="d-flex gap-2 flex-wrap mb-2">
+          <span class="badge bg-secondary">{{.Status}}</span>
+          {{if .Escalated}}<span class="badge bg-danger">Escalated{{if .EscalationCategory}}: {{.EscalationCategory}}{{end}}</span>{{end}}
+          {{if .GuardrailTripped}}<span class="badge bg-warning">Guardrail warning</span>{{end}}
+          {{if .Model}}<span class="text-muted small">{{.Model}}</span>{{end}}
+        </div>
+        <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-target="#inbox-thread" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <label class="form-label" for="draft-body-{{.ID}}">Draft reply</label>
+          <textarea class="form-control" id="draft-body-{{.ID}}" name="body" rows="4">{{.Body}}</textarea>
+          <div class="mt-2 d-flex gap-2 flex-wrap">
+            <button class="btn btn-sm btn-outline-primary" type="submit">Save edit</button>
+          </div>
+        </form>
+        <div class="mt-2 d-flex gap-2 flex-wrap">
+          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-target="#inbox-thread" hx-swap="outerHTML">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <button class="btn btn-sm btn-success" type="submit">Approve &amp; Send</button>
+          </form>
+          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-target="#inbox-thread" hx-swap="outerHTML">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <button class="btn btn-sm btn-outline-danger" type="submit">Reject</button>
+          </form>
+        </div>
+      </div>
+    </div>
+    {{else}}<p class="text-muted">No drafts waiting for review.</p>{{end}}
+
+    {{if .Detail.Actions}}
+    <h4 class="mt-3">Linked action items</h4>
+    <ul>{{range .Detail.Actions}}<li>{{.Title}} <span class="badge">{{.Priority}}</span> <span class="badge">{{.Status}}</span></li>{{end}}</ul>
+    {{end}}
+
+    <div class="card card-sm mt-3">
+      <div class="card-body">
+        <h4 class="card-title">Simulate guest message</h4>
+        <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-post="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-target="#inbox-thread" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <div class="mb-2">
+            <label class="form-label" for="simulate-message">Message</label>
+            <textarea class="form-control" id="simulate-message" name="message" rows="3" required></textarea>
+          </div>
+          <div class="mb-2">
+            <label class="form-label" for="simulate-language">Language</label>
+            <select class="form-select" id="simulate-language" name="language">
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+            </select>
+          </div>
+          <button class="btn btn-primary" type="submit">Simulate guest message</button>
+        </form>
+      </div>
+    </div>
+  </div>
+  {{else}}
+  <div class="card-body text-muted">Select a conversation to read the thread and review drafts.</div>
+  {{end}}
+</div>
+{{end}}
+
+{{define "properties_table"}}
+<div class="card" id="properties-table">
+  <div class="table-responsive">
+  <table class="table card-table table-vcenter">
+    <thead><tr><th>Property</th><th>Address</th><th>Timezone</th><th>Autopilot</th><th></th></tr></thead>
+    <tbody>
+    {{range .Properties}}
+    <tr>
+      <td><a href="/properties/{{.ID}}">{{.Name}}</a></td>
+      <td>{{.Address}}</td>
+      <td>{{.Timezone}}</td>
+      <td>{{if .AutopilotEnabled}}<span class="badge bg-success">Autopilot on</span>{{else}}<span class="badge bg-secondary">Autopilot off</span>{{end}}</td>
+      <td><a class="btn btn-sm btn-outline-primary" href="/properties/{{.ID}}">Open</a></td>
+    </tr>
+    {{else}}
+    <tr><td colspan="5" class="text-muted">No properties yet. Sync an integration from Settings.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</div>
+{{end}}
+
+{{define "action_items_table"}}
+<div class="card" id="action-items-table">
+  <div class="table-responsive">
+  <table class="table card-table table-vcenter">
+    <thead><tr><th>Title</th><th>Property</th><th>Kind</th><th>Priority</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+    <tbody>
+    {{range .Actions}}
+    <tr>
+      <td><strong>{{.Title}}</strong>{{if .Details}}<div class="text-muted small">{{.Details}}</div>{{end}}</td>
+      <td>{{.PropertyName}}</td>
+      <td>{{.Kind}}</td>
+      <td><span class="badge priority-{{.Priority}}">{{.Priority}}</span></td>
+      <td><span class="badge status-{{.Status}}">{{.Status}}</span></td>
+      <td>{{.CreatedAt}}</td>
+      <td>
+        {{if eq .Status "done"}}
+        <form method="post" action="/action-items/{{.ID}}/reopen" hx-post="/action-items/{{.ID}}/reopen" hx-target="#action-items-table" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="filter" value="{{$.Filter}}">
+          <button class="btn btn-sm btn-outline-primary" type="submit">Reopen</button>
+        </form>
+        {{else}}
+        <form method="post" action="/action-items/{{.ID}}/resolve" hx-post="/action-items/{{.ID}}/resolve" hx-target="#action-items-table" hx-swap="outerHTML">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="filter" value="{{$.Filter}}">
+          <button class="btn btn-sm btn-success" type="submit">Resolve</button>
+        </form>
+        {{end}}
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="7" class="text-muted">No action items in this view.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</div>
+{{end}}
+
+{{define "settings_status"}}
+<div id="settings-status">
+{{if .SyncReport}}<div class="alert alert-success">Sync complete: {{.SyncReport.Properties}} properties, {{.SyncReport.Reservations}} reservations, {{.SyncReport.Guests}} guests, {{.SyncReport.Messages}} messages, {{.SyncReport.Skipped}} skipped.</div>{{end}}
+{{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+</div>
+{{end}}
+
+{{define "sandbox_result"}}
+<div class="card" id="sandbox-result">
+  <div class="card-header"><h3 class="card-title mb-0">Sandbox result</h3></div>
+  <div class="card-body">
+  {{if .Sandbox}}
+    <h4>Grounded draft</h4>
+    <pre class="draft-output">{{.Sandbox.DraftBody}}</pre>
+    <dl class="row small">
+      <dt class="col-3">Model</dt><dd class="col-9">{{.Sandbox.Model}}</dd>
+      <dt class="col-3">Latency</dt><dd class="col-9">{{.Sandbox.LatencyMs}} ms</dd>
+      <dt class="col-3">Tokens</dt><dd class="col-9">{{.Sandbox.PromptTokens}} prompt / {{.Sandbox.CompletionTokens}} completion</dd>
+      <dt class="col-3">Guardrail</dt><dd class="col-9">{{if .Sandbox.Guardrail.Allowed}}<span class="badge bg-success">Allowed</span>{{else}}<span class="badge bg-danger">Blocked</span>{{end}} {{.Sandbox.Guardrail.Reason}}</dd>
+      {{if .Sandbox.Guardrail.Violations}}<dt class="col-3">Violations</dt><dd class="col-9"><ul>{{range .Sandbox.Guardrail.Violations}}<li>{{.}}</li>{{end}}</ul></dd>{{end}}
+      <dt class="col-3">Escalated</dt><dd class="col-9">{{if .Sandbox.Escalated}}<span class="badge bg-danger">Escalated: {{.Sandbox.EscalationCategory}}</span>{{else}}No{{end}}{{if .Sandbox.Guardrail.Escalated}} <span class="badge bg-warning">Guardrail escalation: {{.Sandbox.Guardrail.EscalationCategory}}</span>{{end}}</dd>
+    </dl>
+  {{else}}
+    <p class="text-muted">Run a turn to see the grounded draft, guardrail result, escalation category, tokens, and latency.</p>
+  {{end}}
+  </div>
+</div>
+{{end}}
+
+{{define "sandbox_eval"}}
+<div class="card mt-3" id="sandbox-eval-results">
+  <div class="card-header"><h3 class="card-title mb-0">Offline eval suite</h3></div>
+  <div class="card-body">
+  {{if .EvalResults}}
+  <div class="table-responsive"><table class="table">
+    <thead><tr><th>Case</th><th>Result</th><th>Detail</th><th>Escalation</th><th>Draft</th></tr></thead>
+    <tbody>
+    {{range .EvalResults}}
+    <tr>
+      <td><strong>{{.Case.Name}}</strong><div class="text-muted small">{{.Case.GuestMessage}}</div></td>
+      <td>{{if .Passed}}<span class="badge bg-success">Pass</span>{{else}}<span class="badge bg-danger">Fail</span>{{end}}</td>
+      <td>{{.Detail}}</td>
+      <td>{{.Turn.EscalationCategory}}</td>
+      <td>{{.Turn.DraftBody}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  {{else}}<p class="text-muted">No eval results yet.</p>{{end}}
+  </div>
+</div>
+{{end}}
