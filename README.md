@@ -21,7 +21,11 @@
 
 ## Status
 
-L0 foundation scaffold landed: Go module and binary (`serve`, `worker`, `migrate`, `seed`, `healthcheck`), PG19 schema with forced RLS and tenant isolation, Postgres job queue, frozen lane interfaces with stubs, Tabler/HTMX web scaffold, Coolify Compose deploy, and GitHub Actions CI. See `docs/DESIGN.md` for the architecture and `KICKOFF.md` for the lane plan.
+MVP built and deployed on Coolify staging: https://oryn-desk.orpheusai.app
+
+Implemented: real DB auth with argon2id, server-side sessions, CSRF and owner/manager/agent roles; forced RLS with tested tenant isolation; Mock PMS adapter with signed webhook ingestion and polling reconcile; per-property knowledge base; grounded AI drafts with deterministic fake and OpenAI-compatible providers; code-enforced hard escalations and access-window gate; ungrounded numeric/time/price/code guardrail; host inbox with edit/approve/reject/send, action items, autopilot toggle, settings, audit log, and sandbox eval; PG19/pgvector Compose service with one-shot migrate as non-superuser owner and runtime role; GitHub Actions static, race tests, e2e smoke, and GHCR image publishing.
+
+Deferred or P1: Hostaway adapter, live DeepSeek API smoke (staging uses the fake provider with no key), S3 backup destination attach, and restore drill execution. See `docs/DESIGN.md`, `docs/DEPLOY.md`, `docs/EVAL.md`, and `docs/EVIDENCE.md` for architecture, deployment, eval, and raw verification evidence.
 
 ## Quick start
 
@@ -34,4 +38,4 @@ make run       # http://localhost:8080/healthz
 make test
 ```
 
-Deployment uses `deploy/compose.yml` on Coolify (see `docs/DESIGN.md`).
+Deployment uses `deploy/compose.yml` on Coolify (see `docs/DEPLOY.md`).

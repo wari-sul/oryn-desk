@@ -9,6 +9,7 @@ OWNER_EMAIL="${OWNER_EMAIL:-owner@demo.oryn.local}"
 OWNER_PASSWORD="${OWNER_PASSWORD:-}"
 MOCK_WEBHOOK_SECRET="${MOCK_WEBHOOK_SECRET:-}"
 MOCK_ACCOUNT_ID="${MOCK_ACCOUNT_ID:-mock-account}"
+SKIP_METRICS="${SKIP_METRICS:-false}"
 LAST_CONVERSATION_ID=""
 
 BASE_URL="${BASE_URL%/}"
@@ -99,13 +100,17 @@ code="$(curl -sS -o "$BODY" -w "%{http_code}" "$BASE_URL/healthz")"
 grep -q "ok" "$BODY" || fail "/healthz body missing ok"
 pass "/healthz"
 
-# 2. Metrics (internal address only)
-code="$(curl -sS -o "$BODY" -w "%{http_code}" "$METRICS_URL/metrics" || echo "000")"
-if [ "$code" != "200" ]; then
-  fail "/metrics at $METRICS_URL/metrics returned $code (is METRICS_URL the internal metrics address?)"
+# 2. Metrics (internal address only; set SKIP_METRICS=true for remote checks)
+if [ "$SKIP_METRICS" = "true" ] || [ "$SKIP_METRICS" = "1" ]; then
+  pass "/metrics skipped (SKIP_METRICS set)"
+else
+  code="$(curl -sS -o "$BODY" -w "%{http_code}" "$METRICS_URL/metrics" || echo "000")"
+  if [ "$code" != "200" ]; then
+    fail "/metrics at $METRICS_URL/metrics returned $code (is METRICS_URL the internal metrics address?)"
+  fi
+  grep -q "# TYPE" "$BODY" || fail "/metrics body missing Prometheus TYPE lines"
+  pass "/metrics"
 fi
-grep -q "# TYPE" "$BODY" || fail "/metrics body missing Prometheus TYPE lines"
-pass "/metrics"
 
 # 3. Login, then extract a CSRF token from an authenticated page
 code="$(curl -sS -b "$JAR" -c "$JAR" -o "$BODY" -w "%{http_code}" -H "Origin: $BASE_URL" --data-urlencode "email=$OWNER_EMAIL" --data-urlencode "password=$OWNER_PASSWORD" "$BASE_URL/login")"

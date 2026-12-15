@@ -114,17 +114,27 @@ restart.
   the host only through `docker exec` or the internal Docker network.
 - `/healthz` is safe to expose: it returns only `ok` or `unavailable`.
 
-## Backups: scheduled dumps to S3
+## Backups: Coolify schedule and S3
 
-Configure a daily Coolify scheduled command (or a database backup schedule
-if you use a Coolify one-click database) that dumps the database and uploads
-the dump to your S3 bucket:
+Staging has a Coolify volume backup schedule on the `postgres-data` volume
+(storage `bnveeqg7uwghhyjekvlo4kah`, service `oryn-desk`) at `0 2 * * *`,
+enabled, with 7-day/7-copy local retention. The MCP hub does not expose S3
+storage listing, so the S3 destination still needs to be attached in Coolify
+(service storage backup settings) or via the API:
+
+```
+PUT /services/ckbpvhp8pqm6d2l98msmvzdk/storages/bnveeqg7uwghhyjekvlo4kah/backups
+{"frequency":"0 2 * * *","enabled":true,"save_s3":true,
+ "s3_storage_uuid":"<existing-coolify-s3-storage-uuid>",
+ "disable_local_backup":false,"retention_amount_locally":7,
+ "retention_days_locally":7}
+```
+
+For a custom dump-based backup, a daily Coolify scheduled command inside the
+postgres container works too:
 
 ```sh
-# inside the postgres container, on a daily schedule
 pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -f /tmp/oryn-desk.dump
-# then copy /tmp/oryn-desk.dump to your S3 bucket with your usual tooling
-# (aws s3 cp, rclone, or the Coolify backup destination you configured)
 ```
 
 Keep at least the last 7 daily dumps and the last 4 weekly dumps, in a
@@ -193,22 +203,30 @@ runbook each time the drill runs.
 ## Smoke test
 
 After a deploy, run the end-to-end script from a machine that can reach the
-staging domain and, for metrics, the internal metrics address:
+staging domain. CI runs it with `METRICS_URL=http://127.0.0.1:9090` against
+the internal metrics port. For a remote smoke that cannot reach the internal
+metrics port, set `SKIP_METRICS=1` (which only skips the metrics assertion;
+public `/metrics` must still return 404):
 
 ```sh
-BASE_URL=https://desk.example.com \
-METRICS_URL=http://127.0.0.1:9090 \
+BASE_URL=https://oryn-desk.orpheusai.app \
+SKIP_METRICS=1 \
 OWNER_EMAIL=owner@demo.oryn.local \
 OWNER_PASSWORD='...' \
 MOCK_WEBHOOK_SECRET='...' \
   scripts/e2e-smoke.sh
 ```
 
-The script checks `/healthz` and `/metrics`, logs in, sends a signed mock
-webhook, polls the inbox for the draft, approves and sends it, sends an
-escalation webhook and checks the action item, runs the sandbox eval,
-logs out, and verifies the authenticated pages redirect afterwards. It
-requires `MOCK_PMS_ENABLED=true` on the target.
+The script checks `/healthz` and `/metrics` (unless skipped), logs in, sends
+a signed mock webhook, polls the inbox for the draft, approves and sends it,
+sends an escalation webhook and checks the action item, runs the sandbox eval
+and requires no failing cases, logs out, and verifies the authenticated pages
+redirect afterwards. It requires `MOCK_PMS_ENABLED=true` on the target.
+
+Staging deploy record (2026-12-15): Coolify project ORYN, service `oryn-desk`
+(`ckbpvhp8pqm6d2l98msmvzdk`), domain `https://oryn-desk.orpheusai.app`, image
+`ghcr.io/wari-sul/oryn-desk:sha-41ad03c`. The daily 02:00 UTC Coolify volume
+backup schedule is enabled on `postgres-data` (7 days, 7 copies local).
 
 ## Troubleshooting
 
