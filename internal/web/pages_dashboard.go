@@ -74,7 +74,7 @@ func (s *Server) loadPendingDrafts(ctx context.Context, tenantID uuid.UUID) ([]d
 			JOIN conversations c ON c.tenant_id = d.tenant_id AND c.id = d.conversation_id
 			LEFT JOIN guests g ON g.tenant_id = c.tenant_id AND g.id = c.guest_id
 			LEFT JOIN properties p ON p.tenant_id = c.tenant_id AND p.id = c.property_id
-			WHERE d.tenant_id = $1 AND d.status = 'draft'
+			WHERE d.tenant_id = $1 AND d.status = 'draft' AND (c.property_id IS NULL OR p.archived_at IS NULL)
 			ORDER BY d.created_at ASC, d.id ASC LIMIT 10`, tenantID)
 		if err != nil {
 			return err
@@ -116,7 +116,7 @@ func (s *Server) loadUpcomingCheckins(ctx context.Context, tenantID uuid.UUID) (
 			LEFT JOIN guests g ON g.tenant_id = r.tenant_id AND g.id = r.guest_id
 			LEFT JOIN properties p ON p.tenant_id = r.tenant_id AND p.id = r.property_id
 			WHERE r.tenant_id = $1 AND r.check_in >= $2 AND r.check_in <= $3
-			  AND r.status IN ('confirmed', 'checked_in')
+			  AND r.status IN ('confirmed', 'checked_in') AND (p.id IS NULL OR p.archived_at IS NULL)
 			ORDER BY r.check_in ASC LIMIT 10`, tenantID, now, until)
 		if err != nil {
 			return err

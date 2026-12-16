@@ -181,6 +181,10 @@ func (m *mockKnowledge) SandboxAccessDetails(context.Context, uuid.UUID, uuid.UU
 	return m.sandboxAccess, nil
 }
 
+func (m *mockKnowledge) SandboxAccessDetailsForReservation(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID) (knowledge.AccessDetails, error) {
+	return m.sandboxAccess, nil
+}
+
 type mockSync struct {
 	mu    sync.Mutex
 	calls int

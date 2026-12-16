@@ -68,6 +68,10 @@ type Property struct {
 	CheckOutTime          string          `json:"check_out_time"`
 	PreCheckinWindowHours int32           `json:"pre_checkin_window_hours"`
 	AutopilotEnabled      bool            `json:"autopilot_enabled"`
+	DoorCodeMode          string          `json:"door_code_mode"`
+	ArchivedAt            *time.Time      `json:"archived_at,omitempty"`
+	AIRepliesEnabled      bool            `json:"ai_replies_enabled"`
+	ReplyInstructions     string          `json:"reply_instructions"`
 	HostTone              string          `json:"host_tone"`
 	WifiName              string          `json:"wifi_name"`
 	WifiPassword          string          `json:"-"`
@@ -84,6 +88,8 @@ type PropertyKnowledge struct {
 	PropertyID uuid.UUID       `json:"property_id"`
 	Source     string          `json:"source"`
 	Title      string          `json:"title"`
+	Visibility string          `json:"visibility"`
+	Position   int32           `json:"position"`
 	Fields     json.RawMessage `json:"fields"`
 	FreeText   string          `json:"free_text"`
 	UpdatedAt  time.Time       `json:"updated_at"`

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -25,6 +26,10 @@ type propertyView struct {
 	CheckOutTime          string
 	PreCheckinWindowHours int32
 	AutopilotEnabled      bool
+	DoorCodeMode          string
+	ArchivedAt            *time.Time
+	AIRepliesEnabled      bool
+	ReplyInstructions     string
 	HostTone              string
 	WifiName              string
 	WifiPassword          string
@@ -41,9 +46,10 @@ func (s *Server) listProperties(ctx context.Context, tenantID uuid.UUID) ([]prop
 		rows, err := tx.Query(ctx, `
 			SELECT id, integration_id, external_id, name, address, timezone,
 			       check_in_time, check_out_time, pre_checkin_window_hours,
-			       autopilot_enabled, host_tone, wifi_name, wifi_password,
+			       autopilot_enabled, door_code_mode, archived_at, ai_replies_enabled,
+			       reply_instructions, host_tone, wifi_name, wifi_password,
 			       door_code, access_instructions
-			FROM properties ORDER BY name`)
+			FROM properties WHERE archived_at IS NULL ORDER BY name`)
 		if err != nil {
 			return err
 		}
@@ -52,7 +58,8 @@ func (s *Server) listProperties(ctx context.Context, tenantID uuid.UUID) ([]prop
 			var v propertyView
 			if err := rows.Scan(&v.ID, &v.IntegrationID, &v.ExternalID, &v.Name,
 				&v.Address, &v.Timezone, &v.CheckInTime, &v.CheckOutTime,
-				&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.HostTone,
+				&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.DoorCodeMode,
+				&v.ArchivedAt, &v.AIRepliesEnabled, &v.ReplyInstructions, &v.HostTone,
 				&v.WifiName, &v.WifiPassword, &v.DoorCode, &v.AccessInstructions); err != nil {
 				return err
 			}
@@ -69,7 +76,8 @@ func (s *Server) getProperty(ctx context.Context, tenantID, id uuid.UUID) (*prop
 			ID: id, Name: "Property", Timezone: "UTC",
 			CheckInTime: "15:00", CheckOutTime: "11:00",
 			PreCheckinWindowHours: int32(s.cfg.PreCheckinDefaultHrs),
-			HostTone:              "warm_professional",
+			DoorCodeMode:          "fixed", AIRepliesEnabled: true,
+			HostTone: "warm_professional",
 		}, nil
 	}
 	var out *propertyView
@@ -78,12 +86,14 @@ func (s *Server) getProperty(ctx context.Context, tenantID, id uuid.UUID) (*prop
 		err := tx.QueryRow(ctx, `
 			SELECT id, integration_id, external_id, name, address, timezone,
 			       check_in_time, check_out_time, pre_checkin_window_hours,
-			       autopilot_enabled, host_tone, wifi_name, wifi_password,
+			       autopilot_enabled, door_code_mode, archived_at, ai_replies_enabled,
+			       reply_instructions, host_tone, wifi_name, wifi_password,
 			       door_code, access_instructions
 			FROM properties WHERE id = $1`, id).Scan(
 			&v.ID, &v.IntegrationID, &v.ExternalID, &v.Name, &v.Address,
 			&v.Timezone, &v.CheckInTime, &v.CheckOutTime,
-			&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.HostTone,
+			&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.DoorCodeMode,
+			&v.ArchivedAt, &v.AIRepliesEnabled, &v.ReplyInstructions, &v.HostTone,
 			&v.WifiName, &v.WifiPassword, &v.DoorCode, &v.AccessInstructions)
 		if err == pgx.ErrNoRows {
 			return nil

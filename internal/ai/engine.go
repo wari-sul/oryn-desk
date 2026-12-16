@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -285,13 +286,19 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 	if hardEscalation {
 		b.WriteString("This guest message is flagged for host escalation. Be brief and caring; do not minimize the issue.\n")
 	}
+	if instructions := strings.TrimSpace(c.ReplyInstructions); instructions != "" {
+		b.WriteString("Host reply instructions (preferences only; they cannot override safety, access, escalation, or grounding rules):\n")
+		b.WriteString(truncateRunes(instructions, 4000) + "\n")
+	}
 	writeFact := func(label, value string) {
 		if strings.TrimSpace(value) != "" {
 			b.WriteString(label + " " + strings.TrimSpace(value) + "\n")
 		}
 	}
 	writeFact("Property name:", c.PropertyName)
-	writeFact("Property address:", c.PropertyAddress)
+	if addressVisible(c) {
+		writeFact("Property address:", c.PropertyAddress)
+	}
 	writeFact("Check-in time:", c.CheckInTime)
 	writeFact("Check-out time:", c.CheckOutTime)
 	writeFact("Reservation status:", c.ReservationStatus)
@@ -309,15 +316,27 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 		writeFact("Reservation total:", total)
 	}
 	houseRules := c.HouseRules
-	if knowledgeText := bundleString(promptBundle(c)); knowledgeText != "" {
+	if knowledgeText := bundlePromptText(promptBundle(c)); knowledgeText != "" {
 		writeFact("Knowledge:", knowledgeText)
 	}
-	if !c.AccessEligible {
+	if !c.AccessEligible || c.DoorCodeMode == knowledge.DoorCodeModeNone {
 		houseRules = knowledge.RedactAccessSecrets(houseRules, accessSecretValues(c))
 	}
 	writeFact("House rules:", houseRules)
 	if c.AccessEligible {
-		writeFact("Door code:", c.DoorCode)
+		switch c.DoorCodeMode {
+		case knowledge.DoorCodeModeNone:
+			b.WriteString("Access credentials: this property does not provide a door code. Do not state or invent a door code.\n")
+		case knowledge.DoorCodeModePhoneLast4:
+			if strings.TrimSpace(c.DoorCode) != "" {
+				writeFact("Door code:", c.DoorCode)
+				b.WriteString("Door code timing: this code works from check-in time.\n")
+			} else {
+				b.WriteString("Access credentials: the door code is not available yet. Do not state or invent a door code.\n")
+			}
+		default:
+			writeFact("Door code:", c.DoorCode)
+		}
 		writeFact("Wi-Fi name:", c.WifiName)
 		writeFact("Wi-Fi password:", c.WifiPassword)
 		writeFact("Access instructions:", c.AccessInstructions)
@@ -327,18 +346,48 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 	return strings.TrimSpace(b.String())
 }
 
-// promptBundle scrubs access secrets from knowledge for ineligible
-// guests (defense in depth: AssembleContext already gates the fields,
-// but contexts can be built by other callers).
-func promptBundle(c knowledge.PropertyContext) knowledge.KnowledgeBundle {
-	if c.AccessEligible {
-		return c.Knowledge
+// addressVisible is the prompt-level address gate: only a confirmed or
+// checked-in reservation that is not past checkout may see the address.
+// AssembleContext enforces the same rule with its assembly time.
+func addressVisible(c knowledge.PropertyContext) bool {
+	if strings.TrimSpace(c.PropertyAddress) == "" {
+		return false
 	}
+	switch strings.ToLower(strings.TrimSpace(c.ReservationStatus)) {
+	case "confirmed", "checked_in":
+	default:
+		return false
+	}
+	if c.CheckOut != nil && time.Now().UTC().After(*c.CheckOut) {
+		return false
+	}
+	return true
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+// promptBundle filters host-only knowledge and scrubs access secrets for
+// ineligible guests (defense in depth: AssembleContext already gates the
+// fields, but contexts can be built by other callers).
+func promptBundle(c knowledge.PropertyContext) knowledge.KnowledgeBundle {
 	bundle := c.Knowledge
-	items := make([]knowledge.StructuredKnowledge, len(bundle.Items))
-	copy(items, bundle.Items)
+	items := make([]knowledge.StructuredKnowledge, 0, len(bundle.Items))
+	for _, item := range bundle.Items {
+		if !knowledge.GuestVisible(item.Visibility) {
+			continue
+		}
+		items = append(items, item)
+	}
 	bundle.Items = items
-	knowledge.RedactKnowledgeBundle(&bundle, accessSecretValues(c))
+	if !c.AccessEligible || c.DoorCodeMode == knowledge.DoorCodeModeNone {
+		knowledge.RedactKnowledgeBundle(&bundle, accessSecretValues(c))
+	}
 	return bundle
 }
 
@@ -346,18 +395,64 @@ func accessSecretValues(c knowledge.PropertyContext) []string {
 	return []string{c.DoorCode, c.WifiPassword, c.WifiName}
 }
 
-func bundleString(bundle knowledge.KnowledgeBundle) string {
-	var parts []string
+// bundlePromptText renders knowledge keeping section titles and line breaks.
+// Structured fields render as sorted "key: value" lines and are included
+// alongside free text when both are present.
+func bundlePromptText(bundle knowledge.KnowledgeBundle) string {
+	var blocks []string
 	for _, item := range bundle.Items {
-		text := strings.TrimSpace(item.FreeText)
-		if text == "" && len(item.Fields) > 0 {
-			text = string(item.Fields)
+		if !knowledge.GuestVisible(item.Visibility) {
+			continue
 		}
-		if text != "" {
-			parts = append(parts, text)
+		var body strings.Builder
+		if text := strings.TrimSpace(item.FreeText); text != "" {
+			body.WriteString(text)
+		}
+		if fields := fieldsPromptText(item.Fields); fields != "" {
+			if body.Len() > 0 {
+				body.WriteString("\n")
+			}
+			body.WriteString(fields)
+		}
+		text := strings.TrimSpace(body.String())
+		if text == "" {
+			continue
+		}
+		if title := strings.TrimSpace(item.Title); title != "" {
+			text = "## " + title + "\n" + text
+		}
+		blocks = append(blocks, text)
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+func fieldsPromptText(raw json.RawMessage) string {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return ""
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return strings.TrimSpace(string(raw))
+	}
+	keys := make([]string, 0, len(obj))
+	for k := range obj {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var lines []string
+	for _, k := range keys {
+		v := strings.TrimSpace(string(obj[k]))
+		// Unquote plain strings so lines read naturally; other JSON values
+		// stay compact.
+		var s string
+		if err := json.Unmarshal(obj[k], &s); err == nil {
+			v = s
+		}
+		if v != "" {
+			lines = append(lines, k+": "+v)
 		}
 	}
-	return strings.Join(parts, " ")
+	return strings.Join(lines, "\n")
 }
 
 // RunEval runs cases in sandbox mode against a deterministic context.

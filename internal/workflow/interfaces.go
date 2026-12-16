@@ -130,6 +130,17 @@ type AuditService interface {
 	ListAudit(ctx context.Context, tenantID uuid.UUID, limit int) ([]AuditEntryView, error)
 }
 
+// TestChatService creates guest test bookings and serves the secret-link
+// guest thread. Host methods are tenant scoped; token methods resolve the
+// tenant through the desk_testchat_lookup definer function.
+type TestChatService interface {
+	CreateTestBooking(ctx context.Context, tenantID, actorUserID uuid.UUID, in CreateTestBookingInput) (CreatedTestBooking, error)
+	PostGuestMessage(ctx context.Context, token, body, language string) (uuid.UUID, error)
+	ListTestThread(ctx context.Context, token string) (TestThread, error)
+	RevokeTestLink(ctx context.Context, tenantID, linkID, actorUserID uuid.UUID) error
+	ListTestLinks(ctx context.Context, tenantID, conversationID uuid.UUID) ([]TestLinkView, error)
+}
+
 // InboxService is the dashboard inbox read model.
 type InboxService interface {
 	ListConversations(ctx context.Context, tenantID uuid.UUID) ([]ConversationSummary, error)

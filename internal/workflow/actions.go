@@ -42,7 +42,10 @@ func queryActionItems(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, openOn
 		       a.kind, a.title, a.details, a.priority, a.status, a.created_at
 		FROM action_items a
 		LEFT JOIN properties p ON p.tenant_id = a.tenant_id AND p.id = a.property_id
-		WHERE a.tenant_id = $1`
+		WHERE a.tenant_id = $1 AND (a.property_id IS NULL OR p.archived_at IS NULL)
+		  AND NOT EXISTS (SELECT 1 FROM conversations c2
+		    JOIN properties p2 ON p2.tenant_id = c2.tenant_id AND p2.id = c2.property_id
+		    WHERE c2.tenant_id = a.tenant_id AND c2.id = a.conversation_id AND p2.archived_at IS NOT NULL)`
 	args := []any{tenantID}
 	if openOnly {
 		q += ` AND a.status IN ('open', 'escalated')`

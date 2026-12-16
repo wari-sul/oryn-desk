@@ -10,12 +10,30 @@ import (
 
 // Frozen knowledge contract (L0). L3 replaces stub.go.
 
+const (
+	VisibilityGuest = "guest"
+	VisibilityHost  = "host"
+
+	SourceForm      = "form"
+	SourceFreeText  = "free_text"
+	SourcePMSImport = "pms_import"
+	SourceSection   = "section"
+
+	DoorCodeModeFixed      = "fixed"
+	DoorCodeModePhoneLast4 = "phone_last4"
+	DoorCodeModeNone       = "none"
+)
+
 // StructuredKnowledge is the form-shaped knowledge for one property.
 type StructuredKnowledge struct {
-	Fields    json.RawMessage // wifi, check-in, house rules, etc. (property-specific keys)
-	FreeText  string
-	Source    string // form | free_text | pms_import
-	UpdatedAt time.Time
+	ID         uuid.UUID
+	Fields     json.RawMessage // wifi, check-in, house rules, etc. (property-specific keys)
+	FreeText   string
+	Source     string // form | free_text | pms_import | section
+	Title      string
+	Visibility string // guest | host (empty on legacy/manual rows means guest)
+	Position   int
+	UpdatedAt  time.Time
 }
 
 // KnowledgeBundle aggregates every knowledge row for a property.
@@ -50,12 +68,21 @@ type PropertyContext struct {
 	WifiPassword       string
 	AccessInstructions string
 	HouseRules         string
+	// DoorCodeMode is fixed, phone_last4, or none. Empty means fixed (legacy).
+	DoorCodeMode string
+	// DoorCodeMissingPhone is set when phone_last4 is eligible but the guest
+	// phone has fewer than four digits, so no code can be released.
+	DoorCodeMissingPhone bool
+	AIRepliesEnabled     bool
+	ReplyInstructions    string
+	Archived             bool
 }
 
 // AccessDetails holds raw property access fields. Sandbox simulation only:
 // production paths must use the AssembleContext access gate.
 type AccessDetails struct {
 	DoorCode           string
+	DoorCodeMode       string
 	WifiName           string
 	WifiPassword       string
 	AccessInstructions string

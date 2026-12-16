@@ -13,7 +13,8 @@ import (
 // Tenant-scoped store helpers. Every helper runs under WithTenantTx.
 
 const propertyColumns = `id, tenant_id, integration_id, external_id, name, address, timezone,
-	check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, host_tone,
+	check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, door_code_mode,
+	archived_at, ai_replies_enabled, reply_instructions, host_tone,
 	wifi_name, wifi_password, door_code, access_instructions, metadata, created_at, updated_at`
 
 const integrationColumns = `id, tenant_id, provider, external_account_id, encrypted_credentials,
@@ -27,6 +28,7 @@ func scanProperty(row rowScanner) (Property, error) {
 	var p Property
 	err := row.Scan(&p.ID, &p.TenantID, &p.IntegrationID, &p.ExternalID, &p.Name, &p.Address,
 		&p.Timezone, &p.CheckInTime, &p.CheckOutTime, &p.PreCheckinWindowHours, &p.AutopilotEnabled,
+		&p.DoorCodeMode, &p.ArchivedAt, &p.AIRepliesEnabled, &p.ReplyInstructions,
 		&p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
 		&p.CreatedAt, &p.UpdatedAt)
 	return p, err
@@ -39,12 +41,12 @@ func scanIntegration(row rowScanner) (Integration, error) {
 	return in, err
 }
 
-// ListProperties returns the tenant's properties ordered by name.
+// ListProperties returns the tenant's unarchived properties ordered by name.
 func ListProperties(ctx context.Context, pool *pgxpool.Pool, tenantID uuid.UUID) ([]Property, error) {
 	out := []Property{}
 	err := WithTenantTx(ctx, pool, tenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+propertyColumns+`
-			FROM properties WHERE tenant_id = $1 ORDER BY name ASC, id ASC`, tenantID)
+			FROM properties WHERE tenant_id = $1 AND archived_at IS NULL ORDER BY name ASC, id ASC`, tenantID)
 		if err != nil {
 			return err
 		}

@@ -365,7 +365,7 @@ func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx
 // properties; otherwise the whole tenant is the scope. Ambiguous routing
 // stays NULL so a draft never uses another property's facts.
 func singlePropertyFallback(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, integrationID pgtype.UUID) (pgtype.UUID, error) {
-	query := `SELECT id FROM properties WHERE tenant_id = $1`
+	query := `SELECT id FROM properties WHERE tenant_id = $1 AND archived_at IS NULL`
 	args := []any{tenantID}
 	if integrationID.Valid {
 		query += ` AND integration_id = $2`
@@ -595,12 +595,23 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 
 	autopilotEnabled := false
 	propertyTone := ""
+	aiRepliesEnabled := true
 	if propertyID.Valid {
-		err := tx.QueryRow(ctx, `SELECT autopilot_enabled, host_tone FROM properties WHERE tenant_id = $1 AND id = $2`,
-			job.TenantID, propertyID).Scan(&autopilotEnabled, &propertyTone)
+		var archivedAt *time.Time
+		err := tx.QueryRow(ctx, `SELECT autopilot_enabled, host_tone, ai_replies_enabled, archived_at FROM properties WHERE tenant_id = $1 AND id = $2`,
+			job.TenantID, propertyID).Scan(&autopilotEnabled, &propertyTone, &aiRepliesEnabled, &archivedAt)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("workflow: load property: %w", err)
 		}
+		if archivedAt != nil {
+			// Archived properties are hidden from the AI: no draft.
+			return nil
+		}
+	}
+	if !aiRepliesEnabled {
+		// No AI draft, but hard-escalation detection still raises its
+		// action item so the host sees the thread.
+		return recordHardEscalationOnly(ctx, tx, job.TenantID, p.ConversationID, reservationID, propertyID, triggerBody)
 	}
 
 	var propCtx knowledge.PropertyContext
@@ -614,6 +625,9 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 		if err != nil {
 			return fmt.Errorf("workflow: assemble context: %w", err)
 		}
+	}
+	if propCtx.Archived {
+		return nil
 	}
 	// A property tone overrides the tenant default; AssembleContext already
 	// resolves the tenant fallback when the property tone is empty.
@@ -801,6 +815,26 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 		}
 	}
 
+	if propCtx.DoorCodeMissingPhone {
+		var exists bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
+			WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'door_code_phone_missing'
+			  AND status IN ('open', 'escalated'))`, job.TenantID, p.ConversationID).Scan(&exists)
+		if err != nil {
+			return fmt.Errorf("workflow: check door code phone item: %w", err)
+		}
+		if !exists {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO action_items (tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
+				VALUES ($1, $2, $3, $4, 'door_code_phone_missing', 'Guest phone needed for door code',
+					'This property uses the last four digits of the guest phone as the door code, but the reservation guest has no usable phone number. Add a phone number or send the code manually.',
+					'high', 'open')`,
+				job.TenantID, p.ConversationID, reservationID, propertyID); err != nil {
+				return fmt.Errorf("workflow: insert door code phone item: %w", err)
+			}
+		}
+	}
+
 	// Autopilot gate: escalated or guardrail-blocked drafts never auto-send,
 	// and a conversation with any open escalation stays manual.
 	autopilotAllowed := autopilotEnabled && !escalated && !stale && turnRes.Guardrail.Allowed && conversationStatus != "escalated" &&
@@ -853,6 +887,51 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 		if _, _, err := queue.Enqueue(ctx, tx, job.TenantID, events.JobSendMessage, payload, "send:"+draftID.String(), time.Time{}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// recordHardEscalationOnly runs hard-escalation detection and its action item
+// without an AI draft. Used when a property has ai_replies_enabled = false.
+func recordHardEscalationOnly(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID, reservationID, propertyID pgtype.UUID, body string) error {
+	category, ok := ai.DetectHardEscalation(body)
+	if !ok {
+		return nil
+	}
+	var lockedID uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+		tenantID, conversationID).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: lock conversation for escalation: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE conversations SET status = 'escalated' WHERE tenant_id = $1 AND id = $2`,
+		tenantID, conversationID); err != nil {
+		return fmt.Errorf("workflow: escalate conversation: %w", err)
+	}
+	var exists bool
+	err = tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM action_items
+			WHERE tenant_id = $1 AND conversation_id = $2
+			  AND kind IN ('escalated', 'escalation', 'escalate')
+			  AND status IN ('open', 'escalated')
+			  AND (details = $3 OR title = 'Escalated: ' || $3
+			    OR (details = '' AND title NOT LIKE 'Escalated: %')))`,
+		tenantID, conversationID, category).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("workflow: check escalated action item: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO action_items (tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
+		VALUES ($1, $2, $3, $4, 'escalated', $6, $5, 'urgent', 'open')`,
+		tenantID, conversationID, reservationID, propertyID, category, "Escalated: "+category)
+	if err != nil {
+		return fmt.Errorf("workflow: insert escalated action item: %w", err)
 	}
 	return nil
 }
@@ -981,6 +1060,33 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 		return fmt.Errorf("workflow: load message: %w", err)
 	}
 	if status == events.MessageSent {
+		return nil
+	}
+	if channel == "testchat" {
+		// Test-chat threads have no external provider: marking the message
+		// sent in-app is the delivery.
+		if _, err := tx.Exec(ctx, `
+			UPDATE messages SET status = 'sent', sent_at = now()
+			WHERE tenant_id = $1 AND id = $2`, job.TenantID, p.MessageID); err != nil {
+			return fmt.Errorf("workflow: mark test message sent: %w", err)
+		}
+		draftID := p.DraftID
+		if draftID == uuid.Nil {
+			var linked uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT id FROM drafts WHERE tenant_id = $1 AND sent_message_id = $2 ORDER BY created_at DESC LIMIT 1`,
+				job.TenantID, p.MessageID).Scan(&linked)
+			if err == nil {
+				draftID = linked
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("workflow: lookup linked draft: %w", err)
+			}
+		}
+		if draftID != uuid.Nil {
+			if _, err := tx.Exec(ctx, `UPDATE drafts SET status = 'sent', updated_at = now() WHERE tenant_id = $1 AND id = $2`,
+				job.TenantID, draftID); err != nil {
+				return fmt.Errorf("workflow: mark draft sent: %w", err)
+			}
+		}
 		return nil
 	}
 
