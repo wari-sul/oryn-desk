@@ -120,3 +120,40 @@ textarea.knowledge-input { white-space: pre-wrap; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Property detail tabs and two-pane knowledge workspace. */
+.prop-single-col { max-width: 44rem; }
+.prop-tabs { flex-wrap: wrap; gap: 0.25rem; }
+@media (max-width: 575.98px) {
+  .prop-tabs { gap: 0.1rem; }
+  .prop-tabs .nav-link { padding: 0.45rem 0.6rem; font-size: 0.875rem; }
+}
+.prop-missing { max-width: 100%; }
+
+.prop-kb-toolbar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; justify-content: space-between; margin-bottom: 1rem; }
+.prop-kb-filters { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; flex: 1 1 auto; min-width: 0; }
+.prop-kb-search { width: 14rem; max-width: 100%; }
+.prop-kb-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+
+.prop-kb-split { display: grid; grid-template-columns: minmax(250px, 340px) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.prop-kb-list-col, .prop-kb-editor-col { min-width: 0; }
+.prop-kb-back { display: none; }
+
+.prop-topic-row { display: flex; align-items: center; gap: 0.5rem; padding: 0.65rem 0.85rem; }
+.prop-topic-row.active { background: var(--tblr-active-bg); border-left: 3px solid var(--tblr-primary); }
+.prop-topic-link { text-decoration: none; color: inherit; min-width: 0; flex: 1 1 auto; }
+.prop-topic-link:hover .prop-topic-title { text-decoration: underline; }
+.prop-topic-title { display: block; font-weight: 500; overflow-wrap: break-word; }
+.prop-vis-btn { border: 0; font-weight: 500; padding: 0.2rem 0.55rem; white-space: nowrap; }
+.prop-reorder-bar { display: flex; gap: 0.15rem; align-items: center; }
+.prop-move-btn { padding: 0.15rem 0.35rem; line-height: 1; }
+.prop-topic-textarea { min-height: 16rem; resize: vertical; }
+.prop-legacy-divider { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--tblr-secondary); padding: 0.5rem 0.85rem; background: var(--tblr-bg-surface-secondary); }
+
+@media (max-width: 767.98px) {
+  .prop-kb-search { width: 100%; }
+  .prop-kb-split { grid-template-columns: minmax(0, 1fr); }
+  .prop-kb-split.has-editor .prop-kb-list-col { display: none; }
+  .prop-kb-split:not(.has-editor) .prop-kb-editor-col { display: none; }
+  .prop-kb-split.has-editor .prop-kb-back { display: inline-flex; }
+}

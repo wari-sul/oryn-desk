@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/wari-sul/oryn-desk/internal/ai"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
@@ -22,11 +24,9 @@ type dashboardData struct {
 	Body      string
 	Error     string
 
-	// Team members, action items, and audit labels stored per render.
 	Memberships []MembershipInfo
 
-	// AuditTargets maps audit entry IDs to readable target labels, so the
-	// audit table never shows bare UUIDs (#30 follow-up).
+	// AuditTargets maps audit entry IDs to readable target labels.
 	AuditTargets map[string]string
 
 	Conversations []workflow.ConversationSummary
@@ -41,29 +41,39 @@ type dashboardData struct {
 	FailedMessages   []workflow.MessageView
 	ActorNames       map[string]string
 
-	Properties      []propertyView
-	Property        *propertyView
-	KnowledgeFields map[string]string
-	KnowledgeItems  []knowledge.StructuredKnowledge
-	FreeText        string
+	Properties []propertyView
+	Property   *propertyView
 
-	// Properties UI: time zone picker, knowledge sections, import preview,
-	// one-time simulation code, simulation codes per conversation, and the
-	// still-missing setup checklist.
-	Timezones     []string
-	Channels      []string
-	Sections      []knowledge.Section
-	Missing       []string
-	ImportPreview *importPreview
-	ImportError   string
-	TestBooking   *testBookingResult
-	TestLinks     []workflow.TestLinkView
-	// HasForm and HasFreeText mark legacy knowledge rows: the structured
-	// and SOP editors render only when their own source exists, so a
-	// host-only section can never be saved as a guest-visible legacy row.
-	HasForm        bool
-	HasFreeText    bool
-	HasIntegration bool
+	// Properties UI: tabbed detail page, knowledge topics, legacy entries,
+	// import preview, one-time test booking link, and missing checklist.
+	Timezones        []string
+	PropertyTab      string
+	Sections         []knowledge.Section
+	LegacyKnowledge  []legacyKnowledgeView
+	AllTopicsCount   int
+	TopicFilter      string
+	TopicQuery       string
+	TopicBackHref    string
+	FilterAllHref    string
+	FilterGuestsHref string
+	FilterHostHref   string
+	AddTopicHref     string
+	SelectedTopic    *knowledge.Section
+	SelectedLegacy   *legacyKnowledgeView
+	NewTopicMode     bool
+	DraftTitle       string
+	HasSelectedPane  bool
+	SuggestedTopics  []string
+	FirstSectionID   string
+	LastSectionID    string
+	Missing          []missingItem
+	ImportPreview    *importPreview
+	ImportError      string
+	TestBooking      *testBookingResult
+	TestLinks        []workflow.TestLinkView
+	HoldTopicOptions []holdTopicOption
+	HoldTopicLabels  []string
+	ChannelOptions   []channelOption
 
 	// ActionTimezones maps action item IDs to their property time zone
 	// so item times render in the property zone, never bare UTC (#30).
@@ -102,18 +112,57 @@ type sandboxInputView struct {
 	PreCheckin    bool
 }
 
+// missingItem names one setup gap and links to the tab or topic form that fixes it.
+type missingItem struct {
+	Label string
+	Href  string
+}
+
+// legacyKnowledgeView renders an older form, free-text, or PMS import row read-only.
+type legacyKnowledgeView struct {
+	ID          uuid.UUID
+	Title       string
+	Source      string
+	SourceLabel string
+	Visibility  string
+	Body        string
+	UpdatedAt   time.Time
+}
+
+// importPreviewSection adds a short body snippet for the full-width import review list.
+type importPreviewSection struct {
+	Title        string
+	FirstLines   string
+	SuspectLines []string
+}
+
 // importPreview is one parsed markdown import awaiting the host's pick.
 type importPreview struct {
 	Filename string
 	Raw      string
-	Sections []knowledge.ParsedSection
+	Sections []importPreviewSection
 }
 
-// testBookingResult is the one-time guest simulation code for a property.
+// holdTopicOption renders one "Always ask me first" checkbox on the Replies tab.
+type holdTopicOption struct {
+	Value   string
+	Label   string
+	Checked bool
+}
+
+// channelOption renders one booking channel in the Simulate tab selector.
+type channelOption struct {
+	Value string
+	Label string
+}
+
+// testBookingResult is the one-time guest access code and /guest sign-in URL.
 type testBookingResult struct {
-	Code      string
-	Status    string
-	ExpiresAt time.Time
+	Code         string
+	GuestURL     string
+	ChannelLabel string
+	Status       string
+	ExpiresAt    time.Time
 }
 
 // Memberships lets layout.html render on the legacy pageData path (login/home).
@@ -160,9 +209,6 @@ func (s *Server) prepareDashboardData(r *http.Request, data dashboardData, inclu
 				data.Memberships = ms
 			}
 		}
-	}
-	if data.KnowledgeFields == nil {
-		data.KnowledgeFields = map[string]string{}
 	}
 	if data.HostTone == "" {
 		data.HostTone = "warm_professional"

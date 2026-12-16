@@ -128,14 +128,9 @@ type mockKnowledge struct {
 	// redacted mimics PG AssembleContext outside the window: no access fields.
 	redacted      bool
 	sandboxAccess knowledge.AccessDetails
-	// customBundle, when set, replaces the canned GetBundle response.
-	customBundle *knowledge.KnowledgeBundle
 }
 
 func (m *mockKnowledge) GetBundle(context.Context, uuid.UUID, uuid.UUID) (knowledge.KnowledgeBundle, error) {
-	if m.customBundle != nil {
-		return *m.customBundle, nil
-	}
 	fields, _ := json.Marshal(map[string]string{
 		"quiet_hours": "22:00-08:00", "parking": "Garage spot 1", "pets": "No pets",
 		"check_in_notes": "Use side door", "amenities": "Pool, kitchen",
@@ -638,8 +633,11 @@ func TestDashboardPagesRender(t *testing.T) {
 		{"/inbox", "Alex Guest"},
 		{"/inbox/" + testConvID.String(), "Send"},
 		{"/properties", "Properties"},
-		{"/properties/" + testPropID.String(), "quiet_hours"},
-		{"/properties/" + testPropID.String(), "Reply settings"},
+		{"/properties/" + testPropID.String(), "Earlier form"},
+		{"/properties/" + testPropID.String() + "/access", "wifi_password"},
+		{"/properties/" + testPropID.String() + "/replies", "Draft for me to review"},
+		{"/properties/" + testPropID.String() + "/simulate", "Simulate as Airbnb guest"},
+		{"/properties/" + testPropID.String() + "/details", "Archive property"},
 		{"/action-items", "Check bathroom damage"},
 		{"/action-items?filter=all", "Old resolved item"},
 		{"/settings", "warm_professional"},
@@ -708,30 +706,10 @@ func TestDashboardPostsCSRFAndRoles(t *testing.T) {
 			t.Fatalf("simulate=%d calls=%d lang=%q", rec.Code, h.messaging.simCalls, h.messaging.lastLang)
 		}
 	})
-	t.Run("autopilot role gate", func(t *testing.T) {
-		h := newHarness(t, true)
-		path := "/properties/" + testPropID.String() + "/autopilot"
-		rec := h.do(t, "POST", path, agent, formWithCSRF(url.Values{"enabled": {"true"}}), false, false)
-		if rec.Code != http.StatusForbidden || h.autopilot.calls != 0 {
-			t.Fatalf("agent autopilot=%d calls=%d", rec.Code, h.autopilot.calls)
-		}
-		rec = h.do(t, "POST", path, owner, formWithCSRF(url.Values{"enabled": {"true"}}), false, false)
-		if rec.Code != http.StatusSeeOther || h.autopilot.calls != 1 || !h.autopilot.enabled {
-			t.Fatalf("owner autopilot=%d calls=%d enabled=%v", rec.Code, h.autopilot.calls, h.autopilot.enabled)
-		}
-	})
 	t.Run("knowledge access and settings posts", func(t *testing.T) {
 		h := newHarness(t, true)
 		base := "/properties/" + testPropID.String()
-		rec := h.do(t, "POST", base+"/knowledge/form", owner, formWithCSRF(url.Values{"quiet_hours": {"22:00-08:00"}}), false, false)
-		if rec.Code != http.StatusSeeOther || h.knowledge.formCalls != 1 {
-			t.Fatalf("knowledge form=%d calls=%d", rec.Code, h.knowledge.formCalls)
-		}
-		rec = h.do(t, "POST", base+"/knowledge/text", owner, formWithCSRF(url.Values{"free_text": {"SOP text"}}), false, false)
-		if rec.Code != http.StatusSeeOther || h.knowledge.lastFreeText != "SOP text" {
-			t.Fatalf("knowledge text=%d last=%q", rec.Code, h.knowledge.lastFreeText)
-		}
-		rec = h.do(t, "POST", base+"/knowledge/import", owner, formWithCSRF(nil), false, false)
+		rec := h.do(t, "POST", base+"/knowledge/import", owner, formWithCSRF(nil), false, false)
 		if rec.Code != http.StatusSeeOther || h.knowledge.importCalls != 0 || h.sync.calls != 0 {
 			t.Fatalf("knowledge import=%d calls=%d sync=%d, want 303 with no placeholder write and no sync without integration", rec.Code, h.knowledge.importCalls, h.sync.calls)
 		}
@@ -1007,8 +985,8 @@ func TestAgentRoleGates(t *testing.T) {
 			path string
 			form url.Values
 		}{
-			{base + "/knowledge/form", url.Values{"quiet_hours": {"22:00-08:00"}}},
-			{base + "/knowledge/text", url.Values{"free_text": {"SOP"}}},
+			{base + "/sections", url.Values{"title": {"Rules"}, "body": {"No smoking"}}},
+			{base + "/sections/bulk-visibility", url.Values{"visibility": {"guest"}}},
 			{base + "/knowledge/import", url.Values{}},
 		} {
 			rec := h.do(t, "POST", tc.path, agent, formWithCSRF(tc.form), false, false)
@@ -1016,8 +994,8 @@ func TestAgentRoleGates(t *testing.T) {
 				t.Fatalf("agent POST %s = %d, want 403", tc.path, rec.Code)
 			}
 		}
-		if h.knowledge.formCalls != 0 || h.knowledge.textCalls != 0 || h.knowledge.importCalls != 0 {
-			t.Fatalf("agent knowledge mutations ran: form=%d text=%d import=%d", h.knowledge.formCalls, h.knowledge.textCalls, h.knowledge.importCalls)
+		if h.knowledge.importCalls != 0 {
+			t.Fatalf("agent knowledge import ran: %d", h.knowledge.importCalls)
 		}
 	})
 
@@ -1034,40 +1012,6 @@ func TestAgentRoleGates(t *testing.T) {
 		rec = h.do(t, "POST", "/sandbox/run", owner, formWithCSRF(url.Values{"message": {"hi"}}), false, false)
 		if rec.Code != http.StatusOK || h.ai.runs != 1 {
 			t.Fatalf("owner sandbox run = %d runs=%d, want 200/1", rec.Code, h.ai.runs)
-		}
-	})
-}
-
-func TestKnowledgeFormMergeAndTextValidation(t *testing.T) {
-	owner := ownerPrincipal()
-	base := "/properties/" + testPropID.String()
-
-	t.Run("form save preserves unsubmitted keys", func(t *testing.T) {
-		h := newHarness(t, true)
-		rec := h.do(t, "POST", base+"/knowledge/form", owner, formWithCSRF(url.Values{"quiet_hours": {"23:00-07:00"}}), false, false)
-		if rec.Code != http.StatusSeeOther || h.knowledge.formCalls != 1 {
-			t.Fatalf("form=%d calls=%d", rec.Code, h.knowledge.formCalls)
-		}
-		var merged map[string]string
-		if err := json.Unmarshal([]byte(h.knowledge.lastFormField), &merged); err != nil {
-			t.Fatalf("merged fields json: %v (%s)", err, h.knowledge.lastFormField)
-		}
-		if merged["quiet_hours"] != "23:00-07:00" {
-			t.Fatalf("quiet_hours = %q, want submitted value", merged["quiet_hours"])
-		}
-		if merged["trash"] != "Bins at the curb" || merged["early_checkin"] != "$35 fee subject to availability" {
-			t.Fatalf("unsubmitted keys lost: %v", merged)
-		}
-		if merged["parking"] != "Garage spot 1" {
-			t.Fatalf("unsubmitted parking = %q, want preserved", merged["parking"])
-		}
-	})
-
-	t.Run("empty free text rejected", func(t *testing.T) {
-		h := newHarness(t, true)
-		rec := h.do(t, "POST", base+"/knowledge/text", owner, formWithCSRF(url.Values{"free_text": {"   "}}), false, false)
-		if rec.Code != http.StatusBadRequest || h.knowledge.textCalls != 0 {
-			t.Fatalf("empty text=%d calls=%d, want 400/0", rec.Code, h.knowledge.textCalls)
 		}
 	})
 }
@@ -1156,10 +1100,10 @@ func TestFormBodyLimit(t *testing.T) {
 	owner := ownerPrincipal()
 	h := newHarness(t, true)
 	big := strings.Repeat("x", (1<<20)+1)
-	form := formWithCSRF(url.Values{"quiet_hours": {big}})
-	rec := h.do(t, "POST", "/properties/"+testPropID.String()+"/knowledge/form", owner, form, false, false)
-	if rec.Code == http.StatusSeeOther || h.knowledge.formCalls != 0 {
-		t.Fatalf("oversized form = %d calls=%d, want rejection with no save", rec.Code, h.knowledge.formCalls)
+	form := formWithCSRF(url.Values{"access_instructions": {big}})
+	rec := h.do(t, "POST", "/properties/"+testPropID.String()+"/access", owner, form, false, false)
+	if rec.Code == http.StatusSeeOther || h.audit.records != 0 {
+		t.Fatalf("oversized form = %d audit=%d, want rejection with no save", rec.Code, h.audit.records)
 	}
 }
 
@@ -1167,37 +1111,33 @@ func TestPropertySaveFlash(t *testing.T) {
 	owner := ownerPrincipal()
 	base := "/properties/" + testPropID.String()
 	cases := []struct {
-		name string
-		path string
-		form url.Values
-		key  string
-		want string
+		name    string
+		path    string
+		form    url.Values
+		wantLoc string
+		want    string
 	}{
-		{"knowledge form", base + "/knowledge/form", url.Values{"quiet_hours": {"22:00-08:00"}}, "knowledge", "Structured knowledge saved."},
-		{"knowledge text", base + "/knowledge/text", url.Values{"free_text": {"SOP text"}}, "sop", "SOP notes saved."},
-		{"knowledge import", base + "/knowledge/import", url.Values{}, "import", "PMS import finished."},
-		{"access", base + "/access", url.Values{"wifi_name": {"Villa"}}, "access", "Access settings saved."},
-		{"autopilot", base + "/autopilot", url.Values{"enabled": {"true"}}, "autopilot", "Autopilot setting saved."},
+		{"knowledge import", base + "/knowledge/import", url.Values{}, base + "?saved=import", "PMS import finished."},
+		{"access", base + "/access", url.Values{"wifi_name": {"Villa"}}, base + "/access?saved=access", "Access settings saved."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, true)
 			rec := h.do(t, "POST", tc.path, owner, formWithCSRF(tc.form), false, false)
-			wantLoc := base + "?saved=" + tc.key
-			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != wantLoc {
-				t.Fatalf("POST %s = %d loc=%q, want 303 %q", tc.path, rec.Code, rec.Header().Get("Location"), wantLoc)
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tc.wantLoc {
+				t.Fatalf("POST %s = %d loc=%q, want 303 %q", tc.path, rec.Code, rec.Header().Get("Location"), tc.wantLoc)
 			}
-			rec = h.do(t, "GET", wantLoc, owner, nil, false, false)
+			rec = h.do(t, "GET", tc.wantLoc, owner, nil, false, false)
 			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
-				t.Fatalf("follow-up GET %s = %d missing %q body=%s", wantLoc, rec.Code, tc.want, rec.Body.String()[:min(400, len(rec.Body.String()))])
+				t.Fatalf("follow-up GET %s = %d missing %q body=%s", tc.wantLoc, rec.Code, tc.want, rec.Body.String()[:min(400, len(rec.Body.String()))])
 			}
 		})
 	}
 	t.Run("htmx redirect carries flash", func(t *testing.T) {
 		h := newHarness(t, true)
-		rec := h.do(t, "POST", base+"/autopilot", owner, formWithCSRF(url.Values{"enabled": {"true"}}), false, true)
-		if rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != base+"?saved=autopilot" {
-			t.Fatalf("htmx autopilot = %d hx=%q", rec.Code, rec.Header().Get("HX-Redirect"))
+		rec := h.do(t, "POST", base+"/access", owner, formWithCSRF(url.Values{"wifi_name": {"Villa"}}), false, true)
+		if rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != base+"/access?saved=access" {
+			t.Fatalf("htmx access = %d hx=%q", rec.Code, rec.Header().Get("HX-Redirect"))
 		}
 	})
 	t.Run("unknown flash key is not echoed", func(t *testing.T) {
@@ -1365,11 +1305,12 @@ func TestPropertyAccessUIByRole(t *testing.T) {
 	manager.Role = "manager"
 	agent := agentPrincipal()
 	base := "/properties/" + testPropID.String()
+	accessURL := base + "/access"
 
 	for name, p := range map[string]*web.Principal{"owner": owner, "manager": manager} {
 		t.Run(name+" sees access form with blank password", func(t *testing.T) {
 			h := newHarness(t, true)
-			rec := h.do(t, "GET", base, p, nil, false, false)
+			rec := h.do(t, "GET", accessURL, p, nil, false, false)
 			body := rec.Body.String()
 			if rec.Code != http.StatusOK {
 				t.Fatalf("GET %s = %d", name, rec.Code)
@@ -1388,7 +1329,7 @@ func TestPropertyAccessUIByRole(t *testing.T) {
 
 	t.Run("agent sees restricted messaging without credential form", func(t *testing.T) {
 		h := newHarness(t, true)
-		rec := h.do(t, "GET", base, agent, nil, false, false)
+		rec := h.do(t, "GET", accessURL, agent, nil, false, false)
 		body := rec.Body.String()
 		if rec.Code != http.StatusOK {
 			t.Fatalf("agent GET = %d", rec.Code)
@@ -1411,7 +1352,6 @@ func TestWorkflowErrorStatusMapping(t *testing.T) {
 	owner := ownerPrincipal()
 	convPath := "/inbox/" + testConvID.String()
 	draftPath := convPath + "/drafts/" + testDraftID.String()
-	propPath := "/properties/" + testPropID.String() + "/autopilot"
 	actionPath := "/action-items/" + testActionID.String()
 
 	t.Run("conflict maps to 409", func(t *testing.T) {
@@ -1491,11 +1431,6 @@ func TestWorkflowErrorStatusMapping(t *testing.T) {
 				name:  "reopen action",
 				setup: func(h *harness) { h.actions.reopenErr = workflow.ErrNotFound },
 				path:  actionPath + "/reopen",
-			},
-			{
-				name:  "autopilot property",
-				setup: func(h *harness) { h.autopilot.setErr = workflow.ErrNotFound },
-				path:  propPath,
 			},
 		}
 		for _, tc := range cases {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/wari-sul/oryn-desk/internal/config"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/properties"
 	"github.com/wari-sul/oryn-desk/internal/store"
 	"github.com/wari-sul/oryn-desk/internal/store/storetest"
 	"github.com/wari-sul/oryn-desk/internal/web"
@@ -538,11 +539,15 @@ func TestHandleSwitchTenantHandler(t *testing.T) {
 func TestPropertyDetailRedactionAccessAndKnowledge(t *testing.T) {
 	e := setupAuthEnv(t, storetest.SuperuserOwner)
 	mockSyncSvc := &mockSync{}
+	knowledgeSvc := knowledge.NewService(e.pool)
+	propsSvc := properties.NewService(e.pool)
 	srv, err := web.NewServer(web.Deps{
 		Config:    config.Config{MockPMSEnabled: true},
 		Pool:      e.pool,
 		Auth:      e.auth,
-		Knowledge: knowledge.NewService(e.pool),
+		Props:     propsSvc,
+		Knowledge: knowledgeSvc,
+		Sections:  knowledgeSvc,
 		Sync:      mockSyncSvc,
 		Audit:     workflow.NewAuditService(e.pool),
 	})
@@ -586,31 +591,33 @@ func TestPropertyDetailRedactionAccessAndKnowledge(t *testing.T) {
 		t.Fatalf("agent principal role=%q, want agent", agentP.Role)
 	}
 
-	// Owner sees door code, Wi-Fi name, and instructions, but the Wi-Fi
-	// password is never echoed into GET HTML.
-	rec := get(ownerP, ownerTok, propPath)
+	// Owner sees door code, Wi-Fi name, and instructions on the Access tab,
+	// but the Wi-Fi password is never echoed into GET HTML.
+	rec := get(ownerP, ownerTok, propPath+"/access")
 	if rec.Code != http.StatusOK {
-		t.Fatalf("owner detail = %d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		t.Fatalf("owner access = %d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
 	}
 	body := rec.Body.String()
 	for _, want := range []string{"4829#", "Harborlight-4B", "Schlage keypad"} {
 		if !strings.Contains(body, want) {
-			t.Fatalf("owner detail missing %q", want)
+			t.Fatalf("owner access missing %q", want)
 		}
 	}
 	if strings.Contains(body, "surf-wave-94") {
-		t.Fatalf("owner detail echoes the Wi-Fi password")
+		t.Fatalf("owner access echoes the Wi-Fi password")
 	}
 
-	// Agent sees none of the credential fields.
-	rec = get(agentP, agentTok, propPath)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("agent detail = %d", rec.Code)
-	}
-	body = rec.Body.String()
-	for _, secret := range []string{"4829#", "Harborlight-4B", "surf-wave-94", "Schlage keypad"} {
-		if strings.Contains(body, secret) {
-			t.Fatalf("agent detail leaks %q", secret)
+	// Agent sees none of the credential fields on any tab.
+	for _, suffix := range []string{"", "/access", "/replies", "/simulate", "/details"} {
+		rec = get(agentP, agentTok, propPath+suffix)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("agent %s = %d", suffix, rec.Code)
+		}
+		body = rec.Body.String()
+		for _, secret := range []string{"4829#", "Harborlight-4B", "surf-wave-94", "Schlage keypad"} {
+			if strings.Contains(body, secret) {
+				t.Fatalf("agent %s leaks %q", suffix, secret)
+			}
 		}
 	}
 
@@ -685,25 +692,67 @@ func TestPropertyDetailRedactionAccessAndKnowledge(t *testing.T) {
 		t.Fatalf("pms_import knowledge corrupted: %s", importFields)
 	}
 
-	// Structured form save merges: submitted quiet_hours updates while
-	// unsubmitted trash/early_checkin/parking keys survive.
-	rec = post(ownerP, ownerTok, propPath+"/knowledge/form", url.Values{"quiet_hours": {"23:00-07:00"}})
+	// Host-only topic created, edited without visibility, and reordered via HTTP
+	// stays host-only and never enters AssembleContext for guest prompts.
+	rec = post(ownerP, ownerTok, propPath+"/sections", url.Values{
+		"title": {"Owner safe"}, "body": {"Spare key inside storage locker 9B."},
+	})
 	if rec.Code != http.StatusSeeOther {
-		t.Fatalf("knowledge form = %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("section create = %d body=%s", rec.Code, rec.Body.String())
 	}
-	bundle, err := knowledge.NewService(e.pool).GetBundle(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	secs, err := knowledgeSvc.ListSections(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	if err != nil || len(secs) != 1 {
+		t.Fatalf("ListSections = %v len=%d", err, len(secs))
+	}
+	if secs[0].Visibility != knowledge.VisibilityHost {
+		t.Fatalf("created topic visibility = %q, want host", secs[0].Visibility)
+	}
+	rec = post(ownerP, ownerTok, propPath+"/sections/"+secs[0].ID.String(), url.Values{
+		"title": {"Owner safe edited"}, "body": {"Locker 9B code is staff-only."},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("section update = %d body=%s", rec.Code, rec.Body.String())
+	}
+	pc, err := knowledgeSvc.AssembleContext(e.ctx, store.SeedTenantA, store.SeedPropertyID, &store.SeedReservationID, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var formFields string
-	for _, item := range bundle.Items {
-		if item.Source == "form" {
-			formFields = string(item.Fields)
+	for _, item := range pc.Knowledge.Items {
+		if strings.Contains(item.Title, "Owner safe") || strings.Contains(item.FreeText, "Locker 9B") {
+			t.Fatalf("host-only topic leaked into AssembleContext: %+v", item)
 		}
 	}
-	for _, want := range []string{"23:00-07:00", "Bag trash and take it to the chute", "Early check-in fee is $35", "One assigned spot in the Harbor Walk garage"} {
-		if !strings.Contains(formFields, want) {
-			t.Fatalf("merged form fields missing %q: %s", want, formFields)
-		}
+
+	// Replies form persists hold_topics to Postgres and clears them when unchecked.
+	rec = post(ownerP, ownerTok, propPath+"/reply", url.Values{
+		"ai_replies_enabled": {"true"}, "autopilot_enabled": {"true"},
+		"hold_topics": {"early_late", "cancellation"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("reply save = %d body=%s", rec.Code, rec.Body.String())
+	}
+	storedProp, err := propsSvc.GetProperty(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedProp.HoldTopics) != 2 || storedProp.HoldTopics[0] != "early_late" || storedProp.HoldTopics[1] != "cancellation" {
+		t.Fatalf("stored HoldTopics = %v, want [early_late cancellation]", storedProp.HoldTopics)
+	}
+	rec = get(ownerP, ownerTok, propPath+"/replies")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `value="early_late" checked`) {
+		t.Fatalf("replies GET missing checked early_late")
+	}
+	rec = post(ownerP, ownerTok, propPath+"/reply", url.Values{
+		"ai_replies_enabled": {"true"}, "autopilot_enabled": {"false"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("reply clear = %d body=%s", rec.Code, rec.Body.String())
+	}
+	storedProp, err = propsSvc.GetProperty(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedProp.HoldTopics) != 0 {
+		t.Fatalf("cleared HoldTopics = %v, want empty", storedProp.HoldTopics)
 	}
 }
