@@ -109,7 +109,7 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 			reply = notedReply(lang)
 		}
 	}
-	reply = stripDashes(joinReply(earlier, reply))
+	reply = plainText(joinReply(earlier, reply))
 	if reply == "" {
 		reply = GuardrailFallback(lang)
 	}
@@ -249,8 +249,12 @@ var (
 	midDash     = regexp.MustCompile(`[ \t]*\x{2014}[ \t]*|[ \t]+\x{2013}[ \t]+`)
 )
 
-// stripDashes removes em dashes the model writes despite the prompt. Number ranges keep their dash.
-func stripDashes(s string) string {
+var markdownMarks = regexp.MustCompile("\\*\\*([^*\n]+)\\*\\*|`([^`\n]+)`|(?m)^#{1,6}[ \t]+")
+
+// plainText removes Markdown and em dashes the model writes despite the prompt.
+// Booking channels show plain text. Number ranges keep their dash.
+func plainText(s string) string {
+	s = markdownMarks.ReplaceAllString(s, "$1$2")
 	return midDash.ReplaceAllString(leadingDash.ReplaceAllString(s, "- "), ", ")
 }
 
