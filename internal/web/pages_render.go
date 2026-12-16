@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"html/template"
 	"net/http"
 	"sync"
@@ -124,17 +125,17 @@ func (s *Server) renderDashboard(w http.ResponseWriter, r *http.Request, name st
 	data = s.prepareDashboardData(r, data, true)
 	tmpls, err := dashboardTemplates()
 	if err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render dashboard", err)
 		return
 	}
 	t := tmpls[name]
 	if t == nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render dashboard", fmt.Errorf("template %q not found", name))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, name, data); err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render dashboard", err)
 	}
 }
 
@@ -142,7 +143,7 @@ func (s *Server) renderPartial(w http.ResponseWriter, r *http.Request, define st
 	data = s.prepareDashboardData(r, data, false)
 	tmpls, err := dashboardTemplates()
 	if err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render partial", err)
 		return
 	}
 	// Any parsed page set contains partials.html.
@@ -152,12 +153,12 @@ func (s *Server) renderPartial(w http.ResponseWriter, r *http.Request, define st
 		break
 	}
 	if t == nil || t.Lookup(define) == nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render partial", fmt.Errorf("template %q not found", define))
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := t.ExecuteTemplate(w, define, data); err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render partial", err)
 	}
 }
 

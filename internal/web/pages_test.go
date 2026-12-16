@@ -242,6 +242,7 @@ type mockMessaging struct {
 	lastLang   string
 	webhookOK  bool
 	webhookErr error
+	simErr     error
 }
 
 func (m *mockMessaging) HandleWebhook(_ context.Context, _, sig string, _ []byte) (workflow.IngestResult, error) {
@@ -257,9 +258,12 @@ func (m *mockMessaging) IngestWebhook(context.Context, uuid.UUID, pms.WebhookEve
 func (m *mockMessaging) SimulateGuestMessage(_ context.Context, _, _ uuid.UUID, body, lang string) (uuid.UUID, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.simCalls++
 	m.lastBody = body
 	m.lastLang = lang
+	if m.simErr != nil {
+		return uuid.Nil, m.simErr
+	}
+	m.simCalls++
 	return testMsgID, nil
 }
 func (m *mockMessaging) HandleGenerateDraftJob(context.Context, pgx.Tx, queue.Job) error { return nil }
@@ -269,11 +273,14 @@ func (m *mockMessaging) HandleSyncIntegrationJob(context.Context, pgx.Tx, queue.
 }
 
 type mockDrafts struct {
-	mu       sync.Mutex
-	edits    int
-	approves int
-	rejects  int
-	lastBody string
+	mu         sync.Mutex
+	edits      int
+	approves   int
+	rejects    int
+	lastBody   string
+	editErr    error
+	approveErr error
+	rejectErr  error
 }
 
 func (m *mockDrafts) ListDrafts(_ context.Context, _, conversationID uuid.UUID) ([]workflow.DraftView, error) {
@@ -285,6 +292,9 @@ func (m *mockDrafts) ListDrafts(_ context.Context, _, conversationID uuid.UUID) 
 func (m *mockDrafts) UpdateDraftBody(_ context.Context, _, _, _ uuid.UUID, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.editErr != nil {
+		return m.editErr
+	}
 	m.edits++
 	m.lastBody = body
 	return nil
@@ -292,20 +302,28 @@ func (m *mockDrafts) UpdateDraftBody(_ context.Context, _, _, _ uuid.UUID, body 
 func (m *mockDrafts) ApproveAndEnqueueSend(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.approveErr != nil {
+		return m.approveErr
+	}
 	m.approves++
 	return nil
 }
 func (m *mockDrafts) RejectDraft(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.rejectErr != nil {
+		return m.rejectErr
+	}
 	m.rejects++
 	return nil
 }
 
 type mockActions struct {
-	mu       sync.Mutex
-	resolves int
-	reopens  int
+	mu         sync.Mutex
+	resolves   int
+	reopens    int
+	resolveErr error
+	reopenErr  error
 }
 
 func (m *mockActions) ListActionItems(_ context.Context, _ uuid.UUID, openOnly bool) ([]workflow.ActionItemView, error) {
@@ -327,12 +345,18 @@ func (m *mockActions) CreateActionItem(context.Context, uuid.UUID, uuid.UUID, *u
 func (m *mockActions) ResolveActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.resolveErr != nil {
+		return m.resolveErr
+	}
 	m.resolves++
 	return nil
 }
 func (m *mockActions) ReopenActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.reopenErr != nil {
+		return m.reopenErr
+	}
 	m.reopens++
 	return nil
 }
@@ -341,11 +365,15 @@ type mockAutopilot struct {
 	mu      sync.Mutex
 	calls   int
 	enabled bool
+	setErr  error
 }
 
 func (m *mockAutopilot) SetAutopilot(_ context.Context, _, _, _ uuid.UUID, enabled bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.setErr != nil {
+		return m.setErr
+	}
 	m.calls++
 	m.enabled = enabled
 	return nil
@@ -1290,4 +1318,127 @@ func TestPropertyAccessUIByRole(t *testing.T) {
 			t.Fatalf("agent missing read-only check-in info")
 		}
 	})
+}
+
+func TestWorkflowErrorStatusMapping(t *testing.T) {
+	owner := ownerPrincipal()
+	convPath := "/inbox/" + testConvID.String()
+	draftPath := convPath + "/drafts/" + testDraftID.String()
+	propPath := "/properties/" + testPropID.String() + "/autopilot"
+	actionPath := "/action-items/" + testActionID.String()
+
+	t.Run("conflict maps to 409", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.drafts.editErr = fmt.Errorf("workflow: update draft: %w", workflow.ErrConflict)
+		rec := h.do(t, "POST", draftPath+"/edit", owner, formWithCSRF(url.Values{"body": {"edited"}}), false, true)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "conflict") {
+			t.Fatalf("draft conflict = %d body=%q, want 409 conflict", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "internal error") {
+			t.Fatalf("draft conflict leaked generic internal error: %q", rec.Body.String())
+		}
+
+		h = newHarness(t, true)
+		h.drafts.approveErr = workflow.ErrConflict
+		rec = h.do(t, "POST", draftPath+"/approve", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("approve conflict = %d, want 409", rec.Code)
+		}
+
+		h = newHarness(t, true)
+		h.drafts.rejectErr = workflow.ErrConflict
+		rec = h.do(t, "POST", draftPath+"/reject", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("reject conflict = %d, want 409", rec.Code)
+		}
+
+		h = newHarness(t, true)
+		h.actions.resolveErr = workflow.ErrConflict
+		rec = h.do(t, "POST", actionPath+"/resolve", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("resolve conflict = %d, want 409", rec.Code)
+		}
+	})
+
+	t.Run("validation maps to 400", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.drafts.editErr = fmt.Errorf("workflow: draft body must not be empty: %w", workflow.ErrValidation)
+		rec := h.do(t, "POST", draftPath+"/edit", owner, formWithCSRF(url.Values{"body": {""}}), false, false)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("draft validation = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("not found maps to 404", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			setup func(*harness)
+			path  string
+		}{
+			{
+				name:  "simulate conversation",
+				setup: func(h *harness) { h.messaging.simErr = workflow.ErrConversationNotFound },
+				path:  convPath + "/simulate",
+			},
+			{
+				name:  "edit draft",
+				setup: func(h *harness) { h.drafts.editErr = workflow.ErrNotFound },
+				path:  draftPath + "/edit",
+			},
+			{
+				name:  "approve draft",
+				setup: func(h *harness) { h.drafts.approveErr = workflow.ErrNotFound },
+				path:  draftPath + "/approve",
+			},
+			{
+				name:  "reject draft",
+				setup: func(h *harness) { h.drafts.rejectErr = workflow.ErrNotFound },
+				path:  draftPath + "/reject",
+			},
+			{
+				name:  "resolve action",
+				setup: func(h *harness) { h.actions.resolveErr = workflow.ErrNotFound },
+				path:  actionPath + "/resolve",
+			},
+			{
+				name:  "reopen action",
+				setup: func(h *harness) { h.actions.reopenErr = workflow.ErrNotFound },
+				path:  actionPath + "/reopen",
+			},
+			{
+				name:  "autopilot property",
+				setup: func(h *harness) { h.autopilot.setErr = workflow.ErrNotFound },
+				path:  propPath,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t, true)
+				tc.setup(h)
+				form := url.Values{"body": {"edited"}, "message": {"hi"}, "enabled": {"true"}}
+				rec := h.do(t, "POST", tc.path, owner, formWithCSRF(form), false, false)
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("%s = %d body=%q, want 404", tc.name, rec.Code, rec.Body.String())
+				}
+			})
+		}
+	})
+}
+
+func TestSimulatorGateDisabled(t *testing.T) {
+	owner := ownerPrincipal()
+	h := newHarness(t, false)
+	rec := h.do(t, "POST", "/inbox/"+testConvID.String()+"/simulate", owner, formWithCSRF(url.Values{"message": {"Hola"}}), false, false)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("simulate with mock disabled = %d body=%q, want 404", rec.Code, rec.Body.String())
+	}
+	if h.messaging.simCalls != 0 {
+		t.Fatalf("simulate called %d times with mock disabled, want 0", h.messaging.simCalls)
+	}
+
+	htmx := newHarness(t, false)
+	rec = htmx.do(t, "POST", "/inbox/"+testConvID.String()+"/simulate", owner, formWithCSRF(url.Values{"message": {"Hola"}}), false, true)
+	if rec.Code != http.StatusNotFound || htmx.messaging.simCalls != 0 {
+		t.Fatalf("htmx simulate with mock disabled = %d calls=%d, want 404/0", rec.Code, htmx.messaging.simCalls)
+	}
 }

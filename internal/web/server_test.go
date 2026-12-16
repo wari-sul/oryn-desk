@@ -37,6 +37,24 @@ func TestHealthzAndLogin(t *testing.T) {
 			t.Fatalf("login page missing %q", want)
 		}
 	}
+	for _, want := range []string{
+		`name="htmx-config"`,
+		`"noSwap":[204,304,"4xx","5xx"]`,
+		"htmx:before:request",
+		"htmx:response:error",
+		"htmx:error",
+		"detail.ctx",
+		"htmx:after:swap",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("layout missing HTMX 4 marker %q", want)
+		}
+	}
+	for _, old := range []string{"htmx:beforeRequest", "htmx:responseError", "htmx:sendError", "detail.xhr", "detail.successful"} {
+		if strings.Contains(body, old) {
+			t.Fatalf("layout still contains HTMX 3 marker %q", old)
+		}
+	}
 
 	// Metrics server renders Prometheus text.
 	rec = httptest.NewRecorder()
@@ -261,5 +279,23 @@ func TestLoginConcurrencyBound(t *testing.T) {
 	}
 	if cookie == nil || cookie.Value == "" {
 		t.Fatalf("normal login set no session cookie")
+	}
+}
+
+func TestVendoredHTMX4Events(t *testing.T) {
+	srv, err := web.NewServer(web.Deps{Config: config.Config{MockPMSEnabled: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/static/htmx.min.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("htmx static = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"htmx:before:request", "htmx:response:error", "htmx:error", "htmx:after:request", "htmx:after:swap", "noSwap"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("vendored htmx missing %q", want)
+		}
 	}
 }

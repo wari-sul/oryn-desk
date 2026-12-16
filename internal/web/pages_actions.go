@@ -60,7 +60,7 @@ func (s *Server) actionItemResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	openOnly, filter := actionItemFilter(r, "open")
 	if err := s.actions.ResolveActionItem(r.Context(), p.TenantID, id, p.UserID); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: resolve action item", err)
 		return
 	}
 	data := dashboardData{Title: "Action Items", Principal: p, OpenOnly: openOnly, Filter: filter}
@@ -85,7 +85,7 @@ func (s *Server) actionItemReopen(w http.ResponseWriter, r *http.Request) {
 	}
 	openOnly, filter := actionItemFilter(r, "all")
 	if err := s.actions.ReopenActionItem(r.Context(), p.TenantID, id, p.UserID); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: reopen action item", err)
 		return
 	}
 	data := dashboardData{Title: "Action Items", Principal: p, OpenOnly: openOnly, Filter: filter}

@@ -171,7 +171,7 @@ func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
 	}
 	prop, err := s.getProperty(r.Context(), p.TenantID, id)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: load property", err)
 		return
 	}
 	if prop == nil {
@@ -245,7 +245,7 @@ func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
 		title = "Property knowledge"
 	}
 	if err := s.knowledge.UpsertForm(r.Context(), p.TenantID, id, raw, title); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: save structured knowledge", err)
 		return
 	}
 	s.postSuccess(w, r, propertySavedURL(id, "knowledge"), "", dashboardData{Title: "Properties", Principal: p})
@@ -277,7 +277,7 @@ func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
 	if err := s.knowledge.UpsertFreeText(r.Context(), p.TenantID, id, text, title); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: save free text knowledge", err)
 		return
 	}
 	s.postSuccess(w, r, propertySavedURL(id, "sop"), "", dashboardData{Title: "Properties", Principal: p})
@@ -297,7 +297,7 @@ func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request)
 	// with a placeholder payload.
 	prop, err := s.getProperty(r.Context(), p.TenantID, id)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: load property", err)
 		return
 	}
 	if prop == nil {
@@ -306,7 +306,7 @@ func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request)
 	}
 	if prop.IntegrationID != nil && s.sync != nil {
 		if _, err := s.sync.SyncIntegration(r.Context(), p.TenantID, *prop.IntegrationID); err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			s.writeActionError(w, r, "web: import pms knowledge", err)
 			return
 		}
 	}
@@ -398,7 +398,7 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			s.writeInternalError(w, r, "web: update property access", err)
 			return
 		}
 		if notFound {
@@ -453,7 +453,7 @@ func (s *Server) propertyAutopilot(w http.ResponseWriter, r *http.Request) {
 		enabled = parseBoolValue(r.FormValue("autopilot_enabled"))
 	}
 	if err := s.autopilot.SetAutopilot(r.Context(), p.TenantID, id, p.UserID, enabled); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: set autopilot", err)
 		return
 	}
 	s.postSuccess(w, r, propertySavedURL(id, "autopilot"), "", dashboardData{Title: "Properties", Principal: p})
