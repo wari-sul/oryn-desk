@@ -60,6 +60,7 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 	var toolOutputs []string
 	var executedCalls []ToolCall
 	var reply string
+	var earlier []string // text the model wrote alongside tool calls
 	var promptTokens, completionTokens int
 	model := e.model
 
@@ -81,6 +82,9 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 			reply = resp.Content
 			break
 		}
+		if text := strings.TrimSpace(resp.Content); text != "" {
+			earlier = append(earlier, text)
+		}
 		assistantMsg := ChatMessage{
 			Role:             "assistant",
 			Content:          resp.Content,
@@ -101,7 +105,8 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 			reply = notedReply(lang)
 		}
 	}
-	if strings.TrimSpace(reply) == "" {
+	reply = joinReply(earlier, reply)
+	if reply == "" {
 		reply = GuardrailFallback(lang)
 	}
 
@@ -223,6 +228,18 @@ func formatPropertyDate(t time.Time, tz string) string {
 	return s
 }
 
+// joinReply keeps text written before tool calls, skipping parts the final text repeats.
+func joinReply(earlier []string, final string) string {
+	final = strings.TrimSpace(final)
+	var parts []string
+	for _, part := range earlier {
+		if !strings.Contains(final, part) {
+			parts = append(parts, part)
+		}
+	}
+	return strings.TrimSpace(strings.Join(append(parts, final), "\n\n"))
+}
+
 func notedReply(lang string) string {
 	switch strings.ToLower(strings.TrimSpace(lang)) {
 	case "es":
@@ -303,6 +320,7 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 	b.WriteString("Host tone: " + tone + "\n")
 	b.WriteString("Guest language: " + lang + "\n")
 	b.WriteString("Reply only in the guest language.\n")
+	b.WriteString("Write plain text messages: no Markdown, so no **bold**, headings or tables.\n")
 	b.WriteString("Grounding rules: use only the facts below. Never invent times, prices, fees, codes, or counts. ")
 	b.WriteString("If a fact is missing, say you will check with the host.\n")
 	channelLabel := channels.Label(c.Channel)
