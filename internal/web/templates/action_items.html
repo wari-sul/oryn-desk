@@ -1,19 +1,29 @@
 {{define "action_items.html"}}{{template "layout.html" .}}{{end}}
 {{define "content"}}
-<div class="page-header d-print-none mb-3">
-  <h2 class="page-title">Action Items</h2>
-</div>
-{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
-{{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
-<form method="get" action="/action-items" class="mb-3 d-flex gap-2 align-items-end">
-  <div>
-    <label class="form-label" for="filter">Filter</label>
-    <select class="form-select" id="filter" name="filter">
-      <option value="open"{{if eq .Filter "open"}} selected{{end}}>Open only</option>
-      <option value="all"{{if eq .Filter "all"}} selected{{end}}>All</option>
-    </select>
+<div class="page-header d-print-none">
+  <div class="row align-items-center">
+    <div class="col">
+      <div class="page-pretitle">Follow-ups</div>
+      <h2 class="page-title">Action Items</h2>
+      <div class="text-secondary">Escalations and host tasks, newest first.</div>
+    </div>
   </div>
-  <button class="btn btn-primary" type="submit">Apply filter</button>
+</div>
+{{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
+{{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
+<form method="get" action="/action-items" class="mb-3">
+  <div class="row g-2 align-items-end">
+    <div class="col-auto">
+      <label class="form-label" for="filter">Filter</label>
+      <select class="form-select" id="filter" name="filter">
+        <option value="open"{{if eq .Filter "open"}} selected{{end}}>Open only</option>
+        <option value="all"{{if eq .Filter "all"}} selected{{end}}>All</option>
+      </select>
+    </div>
+    <div class="col-auto">
+      <button class="btn btn-primary" type="submit">Apply filter</button>
+    </div>
+  </div>
 </form>
 {{template "action_items_table" .}}
 {{end}}

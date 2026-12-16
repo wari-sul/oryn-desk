@@ -1,8 +1,16 @@
 {{define "sandbox.html"}}{{template "layout.html" .}}{{end}}
 {{define "content"}}
-<div class="page-header d-print-none mb-3"><h2 class="page-title">Sandbox</h2></div>
-{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
-{{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+<div class="page-header d-print-none">
+  <div class="row align-items-center">
+    <div class="col">
+      <div class="page-pretitle">Testing</div>
+      <h2 class="page-title">Sandbox</h2>
+      <div class="text-secondary">Try a grounded turn, then run the offline eval suite.</div>
+    </div>
+  </div>
+</div>
+{{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
+{{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
 
 <div class="row row-cards">
   <div class="col-lg-6">
@@ -11,7 +19,7 @@
       <div class="card-body">
         <form method="post" action="/sandbox/run" hx-post="/sandbox/run" hx-target="#sandbox-result" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          <div class="mb-2">
+          <div class="mb-3">
             <label class="form-label" for="property_id">Property</label>
             {{if .Properties}}
             <select class="form-select" id="property_id" name="property_id">
@@ -21,7 +29,7 @@
             <input class="form-control" id="property_id" name="property_id" value="{{.SandboxInput.PropertyID}}" placeholder="Property UUID">
             {{end}}
           </div>
-          <div class="mb-2">
+          <div class="mb-3">
             <label class="form-label" for="reservation_id">Reservation (optional)</label>
             {{if .Reservations}}
             <select class="form-select" id="reservation_id" name="reservation_id">
@@ -31,13 +39,14 @@
             {{else}}
             <input class="form-control" id="reservation_id" name="reservation_id" value="{{.SandboxInput.ReservationID}}" placeholder="Reservation UUID">
             {{end}}
+            <div class="form-hint">Leave empty to test outside a reservation. Check the window box to test access release.</div>
           </div>
-          <div class="mb-2">
+          <div class="mb-3">
             <label class="form-label" for="sandbox-message">Guest message</label>
-            <textarea class="form-control" id="sandbox-message" name="message" rows="4" required>{{.SandboxInput.Message}}</textarea>
+            <textarea class="form-control" id="sandbox-message" name="message" rows="4" required placeholder="What time is check-in?">{{.SandboxInput.Message}}</textarea>
           </div>
           <div class="row">
-            <div class="col-md-6 mb-2">
+            <div class="col-md-6 mb-3">
               <label class="form-label" for="sandbox-language">Language</label>
               <select class="form-select" id="sandbox-language" name="language">
                 <option value="en"{{if eq .SandboxInput.Language "en"}} selected{{end}}>English (en)</option>
@@ -45,7 +54,7 @@
                 <option value="fr"{{if eq .SandboxInput.Language "fr"}} selected{{end}}>French (fr)</option>
               </select>
             </div>
-            <div class="col-md-6 mb-2">
+            <div class="col-md-6 mb-3">
               <label class="form-label" for="sandbox-tone">Host tone</label>
               <select class="form-select" id="sandbox-tone" name="host_tone">
                 <option value="warm_professional"{{if eq .SandboxInput.HostTone "warm_professional"}} selected{{end}}>Warm professional</option>
@@ -66,6 +75,7 @@
     <div class="card mt-3">
       <div class="card-header"><h3 class="card-title mb-0">Offline eval suite</h3></div>
       <div class="card-body">
+        <p class="text-secondary">Runs the scripted guardrail and escalation cases with the fake provider.</p>
         <form method="post" action="/sandbox/eval" hx-post="/sandbox/eval" hx-target="#sandbox-eval-results" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <button class="btn btn-outline-primary" type="submit">Run Offline Eval Suite</button>

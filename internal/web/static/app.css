@@ -1,9 +1,45 @@
+/* ORYN Desk console tweaks. All colors use Tabler vars so light and dark themes adapt. */
+:focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: 2px; border-radius: 4px; }
+
 .tenant-box { border-top: 1px solid var(--tblr-border-color); padding-top: 0.75rem; }
-.thread .message { border: 1px solid var(--tblr-border-color); border-radius: 0.375rem; padding: 0.5rem 0.75rem; background: var(--tblr-bg-surface-secondary); }
-.message-outbound { margin-left: 2rem; }
-.draft-output { white-space: pre-wrap; background: var(--tblr-bg-surface-secondary); padding: 0.75rem; border-radius: 0.375rem; }
+
+/* Inbox thread bubbles. Inbound aligns left, outbound aligns right. */
+.thread { display: flex; flex-direction: column; gap: 0.5rem; }
+.thread .message { border: 1px solid var(--tblr-border-color); border-radius: 0.5rem; padding: 0.5rem 0.75rem; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); max-width: 85%; overflow-wrap: break-word; }
+.message-inbound { align-self: flex-start; margin-right: 2rem; }
+.message-outbound { align-self: flex-end; margin-left: 2rem; background: var(--tblr-active-bg); }
+.message-meta { font-size: 0.75rem; color: var(--tblr-secondary); margin-bottom: 0.25rem; }
+
+.draft-output { white-space: pre-wrap; overflow-wrap: break-word; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); border: 1px solid var(--tblr-border-color); padding: 0.75rem; border-radius: 0.5rem; }
+
+/* Priority and status badges without an explicit bg-* class. */
 .badge.priority-urgent, .badge.priority-high { background: var(--tblr-danger); color: #fff; }
-.badge.status-done { background: var(--tblr-success); color: #fff; }
-.badge.status-escalated { background: var(--tblr-danger); color: #fff; }
-.badge.status-active { background: var(--tblr-success); color: #fff; }
-.badge.status-error { background: var(--tblr-danger); color: #fff; }
+.badge.priority-medium { background: var(--tblr-warning); color: var(--tblr-dark); }
+.badge.priority-low { background: var(--tblr-secondary); color: #fff; }
+.badge.status-done, .badge.status-sent, .badge.status-approved, .badge.status-connected, .badge.status-active { background: var(--tblr-success); color: #fff; }
+.badge.status-escalated, .badge.status-rejected, .badge.status-failed, .badge.status-error { background: var(--tblr-danger); color: #fff; }
+.badge.status-open { background: var(--tblr-info); color: #fff; }
+.badge.status-pending, .badge.status-draft, .badge.status-syncing { background: var(--tblr-warning); color: var(--tblr-dark); }
+
+/* Keep tables readable with long guest text. */
+.table td, .table th { overflow-wrap: break-word; }
+.table-responsive { border-radius: inherit; }
+
+/* Active conversation in the inbox list. */
+#conversation-list .list-group-item[aria-current="page"] { border-left: 3px solid var(--tblr-primary); background: var(--tblr-active-bg); }
+
+/* Sidebar icons align with labels. */
+.navbar-vertical .nav-link-icon { display: inline-flex; align-items: center; }
+
+/* Login centers in the available page width. */
+.login-wrap { max-width: 26rem; margin-left: auto; margin-right: auto; }
+
+@media (max-width: 991.98px) {
+  .thread .message { max-width: 100%; }
+  .message-inbound { margin-right: 0; }
+  .message-outbound { margin-left: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

@@ -1,7 +1,15 @@
 {{define "settings.html"}}{{template "layout.html" .}}{{end}}
 {{define "content"}}
-<div class="page-header d-print-none mb-3"><h2 class="page-title">Settings</h2></div>
-{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
+<div class="page-header d-print-none">
+  <div class="row align-items-center">
+    <div class="col">
+      <div class="page-pretitle">Workspace</div>
+      <h2 class="page-title">Settings</h2>
+      <div class="text-secondary">Sync, tone, team, and audit trail.</div>
+    </div>
+  </div>
+</div>
+{{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
 {{template "settings_status" .}}
 
 <div class="row row-cards">
@@ -10,16 +18,16 @@
       <div class="card-header"><h3 class="card-title mb-0">Integrations</h3></div>
       <div class="card-body">
         {{if .Integrations}}
-        <div class="table-responsive"><table class="table">
-          <thead><tr><th>Provider</th><th>Account</th><th>Status</th><th>Last synced</th><th></th></tr></thead>
+        <div class="table-responsive"><table class="table table-vcenter">
+          <thead><tr><th>Provider</th><th>Account</th><th>Status</th><th>Last synced</th><th><span class="visually-hidden">Sync</span></th></tr></thead>
           <tbody>
           {{range .Integrations}}
           <tr>
-            <td>{{.Provider}}</td><td>{{.ExternalAccountID}}</td>
+            <td>{{.Provider}}</td><td class="text-secondary">{{.ExternalAccountID}}</td>
             <td><span class="badge status-{{.Status}}">{{.Status}}</span></td>
-            <td>{{if .LastSyncedAt}}{{.LastSyncedAt}}{{else}}-{{end}}</td>
-            <td>
-              <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML">
+            <td class="text-secondary text-nowrap">{{if .LastSyncedAt}}{{.LastSyncedAt}}{{else}}-{{end}}</td>
+            <td class="text-end">
+              <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML" class="m-0">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                 <input type="hidden" name="integration_id" value="{{.ID}}">
                 <button class="btn btn-sm btn-primary" type="submit">Sync now</button>
@@ -30,7 +38,10 @@
           </tbody>
         </table></div>
         {{else}}
-        <p class="text-muted">No integrations connected yet.</p>
+        <div class="empty py-3">
+          <p class="empty-title">No integrations connected yet</p>
+          <p class="empty-subtitle text-secondary">Run a sync to pull properties, reservations, and messages.</p>
+        </div>
         <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <button class="btn btn-primary" type="submit">Sync now</button>
@@ -61,13 +72,13 @@
   <div class="col-12">
     <div class="card">
       <div class="card-header"><h3 class="card-title mb-0">Team members</h3></div>
-      <div class="card-body">
+      <div class="card-body p-0">
         {{if .Members}}
-        <div class="table-responsive"><table class="table">
+        <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>Email</th><th>Name</th><th>Role</th></tr></thead>
-          <tbody>{{range .Members}}<tr><td>{{.Email}}</td><td>{{.Name}}</td><td><span class="badge">{{.Role}}</span></td></tr>{{end}}</tbody>
+          <tbody>{{range .Members}}<tr><td>{{.Email}}</td><td class="text-secondary">{{.Name}}</td><td><span class="badge bg-secondary-lt">{{.Role}}</span></td></tr>{{end}}</tbody>
         </table></div>
-        {{else}}<p class="text-muted mb-0">No team members listed.</p>{{end}}
+        {{else}}<p class="text-secondary mb-0 p-3">No team members listed.</p>{{end}}
       </div>
     </div>
   </div>
@@ -75,13 +86,13 @@
   <div class="col-12">
     <div class="card">
       <div class="card-header"><h3 class="card-title mb-0">Audit log</h3></div>
-      <div class="card-body">
+      <div class="card-body p-0">
         {{if .Audit}}
-        <div class="table-responsive"><table class="table">
+        <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr></thead>
-          <tbody>{{range .Audit}}<tr><td>{{.CreatedAt}}</td><td>{{.Action}}</td><td>{{.Target}}</td><td>{{if .ActorUserID}}{{.ActorUserID}}{{else}}-{{end}}</td></tr>{{end}}</tbody>
+          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{.CreatedAt}}</td><td>{{.Action}}</td><td class="text-secondary">{{.Target}}</td><td class="text-secondary">{{if .ActorUserID}}{{.ActorUserID}}{{else}}-{{end}}</td></tr>{{end}}</tbody>
         </table></div>
-        {{else}}<p class="text-muted mb-0">No audit entries yet.</p>{{end}}
+        {{else}}<p class="text-secondary mb-0 p-3">No audit entries yet.</p>{{end}}
       </div>
     </div>
   </div>
