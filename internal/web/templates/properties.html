@@ -1,14 +1,20 @@
 {{define "properties.html"}}{{template "layout.html" .}}{{end}}
-{{define "content"}}
-<div class="page-header d-print-none">
-  <div class="row align-items-center">
-    <div class="col">
-      <div class="page-pretitle">Portfolio</div>
-      <h2 class="page-title">Properties</h2>
-      <div class="text-secondary">Knowledge, access details, and autopilot per property.</div>
+{{define "page_header"}}
+<div class="page-header-outer d-print-none">
+  <div class="container-xl">
+    <div class="page-header">
+      <div class="row align-items-center">
+        <div class="col">
+          <div class="page-pretitle">Portfolio</div>
+          <h2 class="page-title">Properties</h2>
+          <div class="text-secondary">Knowledge, access details, and autopilot per property.</div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
+{{end}}
+{{define "content"}}
 {{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
 {{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
 {{template "properties_table" .}}

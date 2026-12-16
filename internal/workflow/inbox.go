@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -48,7 +49,16 @@ func scanSummary(row pgx.Row) (ConversationSummary, error) {
 	var s ConversationSummary
 	err := row.Scan(&s.ID, &s.PropertyName, &s.GuestName, &s.Status,
 		&s.LastMessage, &s.LastMessageAt, &s.PendingDrafts, &s.OpenActionItems)
-	return s, err
+	if err != nil {
+		return s, err
+	}
+	if strings.TrimSpace(s.GuestName) == "" {
+		s.GuestName = "Unknown guest"
+	}
+	if strings.TrimSpace(s.PropertyName) == "" {
+		s.PropertyName = "Unassigned property"
+	}
+	return s, nil
 }
 
 func (s *PGInboxService) ListConversations(ctx context.Context, tenantID uuid.UUID) ([]ConversationSummary, error) {
@@ -56,7 +66,7 @@ func (s *PGInboxService) ListConversations(ctx context.Context, tenantID uuid.UU
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, summarySelect+`
 			WHERE c.tenant_id = $1
-			ORDER BY c.last_message_at DESC NULLS LAST, c.created_at DESC, c.id DESC`, tenantID)
+			ORDER BY c.last_message_at DESC NULLS LAST, c.created_at DESC, c.id DESC LIMIT 100`, tenantID)
 		if err != nil {
 			return fmt.Errorf("workflow: list conversations: %w", err)
 		}
@@ -116,6 +126,12 @@ func (s *PGInboxService) GetConversation(ctx context.Context, tenantID, conversa
 		}
 		if err != nil {
 			return fmt.Errorf("workflow: get conversation: %w", err)
+		}
+		if strings.TrimSpace(summary.GuestName) == "" {
+			summary.GuestName = "Unknown guest"
+		}
+		if strings.TrimSpace(summary.PropertyName) == "" {
+			summary.PropertyName = "Unassigned property"
 		}
 		detail.Conversation = summary
 		if propID != nil {

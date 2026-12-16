@@ -486,6 +486,59 @@ func testRequireCSRF(next http.Handler) http.Handler {
 	})
 }
 
+type mockReply struct {
+	mu         sync.Mutex
+	sentDraft  int
+	lastBody   string
+	manual     int
+	manualBody string
+	retries    int
+	propSets   int
+	replyErr   error
+}
+
+func (m *mockReply) SendDraftReply(_ context.Context, _, _, _ uuid.UUID, _ uuid.UUID, body string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.replyErr != nil {
+		return m.replyErr
+	}
+	m.sentDraft++
+	m.lastBody = body
+	return nil
+}
+
+func (m *mockReply) SendManualReply(_ context.Context, _, _, _ uuid.UUID, body, _ string) (uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.replyErr != nil {
+		return uuid.Nil, m.replyErr
+	}
+	m.manual++
+	m.manualBody = body
+	return testMsgID, nil
+}
+
+func (m *mockReply) SetConversationProperty(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.replyErr != nil {
+		return m.replyErr
+	}
+	m.propSets++
+	return nil
+}
+
+func (m *mockReply) RetryFailedMessage(context.Context, uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.replyErr != nil {
+		return m.replyErr
+	}
+	m.retries++
+	return nil
+}
+
 type harness struct {
 	handler   http.Handler
 	knowledge *mockKnowledge
@@ -497,6 +550,7 @@ type harness struct {
 	autopilot *mockAutopilot
 	audit     *mockAudit
 	inbox     *mockInbox
+	reply     *mockReply
 }
 
 func newHarness(t *testing.T, mockEnabled bool) *harness {
@@ -505,6 +559,7 @@ func newHarness(t *testing.T, mockEnabled bool) *harness {
 		knowledge: &mockKnowledge{}, sync: &mockSync{}, ai: &mockAI{},
 		messaging: &mockMessaging{}, drafts: &mockDrafts{}, actions: &mockActions{},
 		autopilot: &mockAutopilot{}, audit: &mockAudit{}, inbox: &mockInbox{},
+		reply: &mockReply{},
 	}
 	srv, err := web.NewServer(web.Deps{
 		Config:    config.Config{MockPMSEnabled: mockEnabled, PreCheckinDefaultHrs: 24},
@@ -519,6 +574,7 @@ func newHarness(t *testing.T, mockEnabled bool) *harness {
 		Autopilot: h.autopilot,
 		Audit:     h.audit,
 		Inbox:     h.inbox,
+		Reply:     h.reply,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -569,14 +625,14 @@ func TestDashboardPagesRender(t *testing.T) {
 		want string
 	}{
 		{"/inbox", "Alex Guest"},
-		{"/inbox/" + testConvID.String(), "Simulate guest message"},
+		{"/inbox/" + testConvID.String(), "Send"},
 		{"/properties", "Properties"},
 		{"/properties/" + testPropID.String(), "quiet_hours"},
 		{"/properties/" + testPropID.String(), "Import from PMS"},
 		{"/action-items", "Check bathroom damage"},
 		{"/action-items?filter=all", "Old resolved item"},
 		{"/settings", "warm_professional"},
-		{"/settings", "settings.tone"},
+		{"/settings", "Settings Tone"},
 		{"/sandbox", "Run Offline Eval Suite"},
 	}
 	for _, tc := range cases {
@@ -1153,21 +1209,23 @@ func TestInboxRefreshMain(t *testing.T) {
 	convPath := "/inbox/" + testConvID.String()
 	draftPath := convPath + "/drafts/" + testDraftID.String()
 
-	t.Run("forms target inbox-main", func(t *testing.T) {
+	t.Run("composer targets inbox-main", func(t *testing.T) {
 		h := newHarness(t, true)
 		rec := h.do(t, "GET", convPath, owner, nil, false, false)
 		body := rec.Body.String()
-		for _, action := range []string{"edit", "approve", "reject"} {
-			want := `hx-post="` + draftPath + "/" + action + `" hx-target="#inbox-main"`
+		for _, want := range []string{
+			`hx-post="` + draftPath + `/approve" hx-target="#inbox-main"`,
+			`hx-post="` + draftPath + `/discard" hx-target="#inbox-main"`,
+		} {
 			if !strings.Contains(body, want) {
-				t.Fatalf("form %s missing %q", action, want)
+				t.Fatalf("composer missing %q", want)
 			}
 		}
-		if want := `hx-post="` + convPath + `/simulate" hx-target="#inbox-main"`; !strings.Contains(body, want) {
-			t.Fatalf("simulate form missing %q", want)
+		if strings.Contains(body, "Simulate guest message") {
+			t.Fatalf("thread must not contain the simulator; it lives on Sandbox")
 		}
-		if !strings.Contains(body, "AI draft generation runs in the background") {
-			t.Fatalf("simulate card missing async note")
+		if !strings.Contains(body, "AI draft") {
+			t.Fatalf("composer missing AI draft marker")
 		}
 	})
 
@@ -1184,10 +1242,13 @@ func TestInboxRefreshMain(t *testing.T) {
 		path string
 		form url.Values
 	}{
-		"edit":     {draftPath + "/edit", url.Values{"body": {"Edited reply"}}},
-		"approve":  {draftPath + "/approve", url.Values{}},
-		"reject":   {draftPath + "/reject", url.Values{}},
-		"simulate": {convPath + "/simulate", url.Values{"message": {"Hola"}, "language": {"es"}}},
+		"edit":         {draftPath + "/edit", url.Values{"body": {"Edited reply"}}},
+		"approve":      {draftPath + "/approve", url.Values{}},
+		"reject":       {draftPath + "/reject", url.Values{}},
+		"reply":        {convPath + "/reply", url.Values{"body": {"Thanks!"}}},
+		"discard":      {draftPath + "/discard", url.Values{}},
+		"retry":        {convPath + "/messages/" + testMsgID.String() + "/retry", url.Values{}},
+		"set-property": {convPath + "/property", url.Values{"property_id": {testPropID.String()}}},
 	} {
 		t.Run(name+" htmx refreshes inbox_main", func(t *testing.T) {
 			body := htmxPost(t, tc.path, tc.form)
@@ -1197,10 +1258,25 @@ func TestInboxRefreshMain(t *testing.T) {
 		})
 	}
 
-	t.Run("simulate htmx offers queued refresh", func(t *testing.T) {
-		body := htmxPost(t, convPath+"/simulate", url.Values{"message": {"Hola"}})
-		if !strings.Contains(body, "Draft generation queued") || !strings.Contains(body, `hx-trigger="load delay:8s"`) || !strings.Contains(body, `hx-target="#inbox-main"`) {
-			t.Fatalf("simulate htmx missing queued poll affordance")
+	t.Run("approve with edited body uses reply service", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", draftPath+"/approve", owner, formWithCSRF(url.Values{"body": {"Edited in box"}}), false, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("approve with body = %d", rec.Code)
+		}
+		if h.reply.sentDraft != 1 || h.reply.lastBody != "Edited in box" {
+			t.Fatalf("reply service not used: sent=%d body=%q", h.reply.sentDraft, h.reply.lastBody)
+		}
+		if h.drafts.approves != 0 {
+			t.Fatalf("legacy approve ran %d times, want 0 when body present", h.drafts.approves)
+		}
+	})
+
+	t.Run("sandbox simulate queues draft", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/sandbox/simulate", owner, formWithCSRF(url.Values{"conversation_id": {testConvID.String()}, "message": {"Hola"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.messaging.simCalls != 1 {
+			t.Fatalf("sandbox simulate = %d calls=%d", rec.Code, h.messaging.simCalls)
 		}
 	})
 
@@ -1387,7 +1463,7 @@ func TestWorkflowErrorStatusMapping(t *testing.T) {
 			},
 			{
 				name:  "approve draft",
-				setup: func(h *harness) { h.drafts.approveErr = workflow.ErrNotFound },
+				setup: func(h *harness) { h.drafts.approveErr = workflow.ErrNotFound; h.reply.replyErr = workflow.ErrNotFound },
 				path:  draftPath + "/approve",
 			},
 			{

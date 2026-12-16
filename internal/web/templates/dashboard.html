@@ -1,50 +1,101 @@
 {{define "dashboard.html"}}{{template "layout.html" .}}{{end}}
-{{define "content"}}
-<div class="page-header d-print-none">
-  <div class="row align-items-center">
-    <div class="col">
-      <div class="page-pretitle">Operations console</div>
-      <h2 class="page-title">Dashboard</h2>
-      <div class="text-secondary">Review guest threads, keep properties accurate, and clear follow-ups.</div>
+{{define "page_header"}}
+<div class="page-header-outer d-print-none">
+  <div class="container-xl">
+    <div class="page-header">
+      <div class="row align-items-center">
+        <div class="col">
+          <div class="page-pretitle">Operations console</div>
+          <h2 class="page-title">Dashboard</h2>
+          <div class="text-secondary">What needs a reply, review, or check-in next.</div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
+{{end}}
+{{define "content"}}
 {{if .Message}}<div class="alert alert-info" role="alert"><div class="d-flex"><div><i class="ti ti-info-circle alert-icon" aria-hidden="true"></i></div><div>{{.Message}}</div></div></div>{{end}}
 <div class="row row-deck row-cards">
-  <div class="col-sm-6 col-md-4">
-    <div class="card"><div class="card-body">
-      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-primary-lt me-2"><i class="ti ti-inbox" aria-hidden="true"></i></span><h3 class="card-title mb-0">Inbox</h3></div>
-      <p class="text-secondary">Review guest threads, edit drafts, and approve sends.</p>
-      <a class="btn btn-primary" href="/inbox">Open inbox</a>
-    </div></div>
+  <div class="col-md-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Drafts waiting for review</h3></div>
+      <div class="list-group list-group-flush attention-list">
+        {{range .DashboardDrafts}}
+        <a class="list-group-item list-group-item-action" href="/inbox/{{.ConversationID}}">
+          <div class="d-flex justify-content-between gap-2 align-items-baseline">
+            <strong class="text-truncate">{{.GuestName}} · {{.PropertyName}}</strong>
+            <span class="text-secondary small flex-shrink-0">{{relTime .CreatedAt.CreatedAt}}</span>
+          </div>
+          <div class="text-secondary small text-truncate">{{.Preview}}</div>
+        </a>
+        {{else}}
+        <div class="p-3 text-secondary">No drafts waiting. New AI replies will appear here.</div>
+        {{end}}
+      </div>
+    </div>
   </div>
-  <div class="col-sm-6 col-md-4">
-    <div class="card"><div class="card-body">
-      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-primary-lt me-2"><i class="ti ti-building" aria-hidden="true"></i></span><h3 class="card-title mb-0">Properties</h3></div>
-      <p class="text-secondary">Knowledge, access details, and per-property autopilot.</p>
-      <a class="btn btn-primary" href="/properties">View properties</a>
-    </div></div>
+  <div class="col-md-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Urgent action items</h3></div>
+      <div class="list-group list-group-flush attention-list">
+        {{range .DashboardUrgent}}
+        <a class="list-group-item list-group-item-action" href="/action-items?filter=all">
+          <div class="d-flex justify-content-between gap-2 align-items-baseline">
+            <strong class="text-truncate">{{.Title}}</strong>
+            <span class="badge bg-danger-lt flex-shrink-0">{{humanize .Priority}}</span>
+          </div>
+          <div class="text-secondary small text-truncate">{{if .PropertyName}}{{.PropertyName}}{{else}}Unassigned{{end}} · {{humanize .Status}}</div>
+        </a>
+        {{else}}
+        <div class="p-3 text-secondary">Nothing urgent right now.</div>
+        {{end}}
+      </div>
+    </div>
   </div>
-  <div class="col-sm-6 col-md-4">
-    <div class="card"><div class="card-body">
-      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-primary-lt me-2"><i class="ti ti-list-check" aria-hidden="true"></i></span><h3 class="card-title mb-0">Action Items</h3></div>
-      <p class="text-secondary">Escalations and host follow-ups that need attention.</p>
-      <a class="btn btn-primary" href="/action-items">View action items</a>
-    </div></div>
+  <div class="col-md-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Open action items</h3><span class="ms-auto"></span><a class="btn btn-sm btn-ghost" href="/action-items">View all</a></div>
+      <div class="list-group list-group-flush attention-list">
+        {{range .DashboardOpen}}
+        <a class="list-group-item list-group-item-action" href="/action-items?filter=all">
+          <div class="d-flex justify-content-between gap-2 align-items-baseline">
+            <strong class="text-truncate">{{.Title}}</strong>
+            <span class="badge bg-secondary-lt flex-shrink-0">{{humanize .Status}}</span>
+          </div>
+          <div class="text-secondary small text-truncate">{{humanize .Kind}}{{if .PropertyName}} · {{.PropertyName}}{{end}}</div>
+        </a>
+        {{else}}
+        <div class="p-3 text-secondary">No open follow-ups.</div>
+        {{end}}
+      </div>
+    </div>
   </div>
-  <div class="col-sm-6 col-md-6">
-    <div class="card"><div class="card-body">
-      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-secondary-lt me-2"><i class="ti ti-settings" aria-hidden="true"></i></span><h3 class="card-title mb-0">Settings</h3></div>
-      <p class="text-secondary">Integration sync, host tone, team members, and audit log.</p>
-      <a class="btn btn-outline-primary" href="/settings">Open settings</a>
-    </div></div>
+  <div class="col-md-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Check-ins in the next 48h</h3></div>
+      <div class="list-group list-group-flush attention-list">
+        {{range .DashboardCheckins}}
+        <a class="list-group-item list-group-item-action" href="/properties/{{.PropertyID}}">
+          <div class="d-flex justify-content-between gap-2 align-items-baseline">
+            <strong class="text-truncate">{{if .GuestName}}{{.GuestName}}{{else}}Unknown guest{{end}} · {{if .PropertyName}}{{.PropertyName}}{{else}}Unassigned{{end}}</strong>
+          </div>
+          <div class="text-secondary small">{{fmtTime .CheckIn .PropertyTimezone}} · {{humanize .Status}}</div>
+        </a>
+        {{else}}
+        <div class="p-3 text-secondary">No check-ins in the next 48 hours.</div>
+        {{end}}
+      </div>
+    </div>
   </div>
-  <div class="col-sm-6 col-md-6">
-    <div class="card"><div class="card-body">
-      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-secondary-lt me-2"><i class="ti ti-flask" aria-hidden="true"></i></span><h3 class="card-title mb-0">Sandbox</h3></div>
-      <p class="text-secondary">Test grounded drafts and run the offline eval suite.</p>
-      <a class="btn btn-outline-primary" href="/sandbox">Open sandbox</a>
-    </div></div>
+  <div class="col-12">
+    <div class="card">
+      <div class="card-body d-flex gap-2 align-items-center flex-wrap">
+        <span class="avatar avatar-sm bg-secondary-lt"><i class="ti ti-refresh" aria-hidden="true"></i></span>
+        <div class="flex-fill"><strong>Integration sync</strong><div class="text-secondary small">{{if .LastSyncText}}{{.LastSyncText}}{{else}}Never synced{{end}}</div></div>
+        <a class="btn btn-outline-primary btn-sm" href="/settings">Open settings</a>
+      </div>
+    </div>
   </div>
 </div>
 {{end}}

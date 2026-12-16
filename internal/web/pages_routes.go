@@ -39,6 +39,10 @@ func (s *Server) RegisterDashboardRoutes(
 	mux.Handle("POST /inbox/{id}/drafts/{draftID}/edit", authCSRF(http.HandlerFunc(s.inboxDraftEdit)))
 	mux.Handle("POST /inbox/{id}/drafts/{draftID}/approve", authCSRF(http.HandlerFunc(s.inboxDraftApprove)))
 	mux.Handle("POST /inbox/{id}/drafts/{draftID}/reject", authCSRF(http.HandlerFunc(s.inboxDraftReject)))
+	mux.Handle("POST /inbox/{id}/drafts/{draftID}/discard", authCSRF(http.HandlerFunc(s.inboxDraftDiscard)))
+	mux.Handle("POST /inbox/{id}/reply", authCSRF(http.HandlerFunc(s.inboxReplySend)))
+	mux.Handle("POST /inbox/{id}/messages/{messageID}/retry", authCSRF(http.HandlerFunc(s.inboxMessageRetry)))
+	mux.Handle("POST /inbox/{id}/property", authCSRF(http.HandlerFunc(s.inboxPropertySet)))
 
 	mux.Handle("GET /properties", auth(http.HandlerFunc(s.propertiesPage)))
 	mux.Handle("GET /properties/{id}", auth(http.HandlerFunc(s.propertyDetailPage)))
@@ -59,6 +63,7 @@ func (s *Server) RegisterDashboardRoutes(
 	mux.Handle("GET /sandbox", auth(http.HandlerFunc(s.sandboxPage)))
 	mux.Handle("POST /sandbox/run", authRoleCSRF(http.HandlerFunc(s.sandboxRun), "owner", "manager"))
 	mux.Handle("POST /sandbox/eval", authRoleCSRF(http.HandlerFunc(s.sandboxEval), "owner", "manager"))
+	mux.Handle("POST /sandbox/simulate", authCSRF(http.HandlerFunc(s.sandboxSimulate)))
 
 	mux.Handle("POST /webhooks/pms/mock", http.HandlerFunc(s.handleMockWebhook))
 }

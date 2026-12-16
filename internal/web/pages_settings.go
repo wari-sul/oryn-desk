@@ -127,6 +127,9 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		data.Error = "Audit log is unavailable right now."
 	}
+	if names, err := s.memberNameMap(r, p); err == nil {
+		data.ActorNames = names
+	}
 	s.renderDashboard(w, r, "settings.html", data)
 }
 

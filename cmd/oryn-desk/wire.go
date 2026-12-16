@@ -64,6 +64,7 @@ func buildServices(pool *pgxpool.Pool, cfg config.Config) (appServices, error) {
 		Autopilot: workflow.NewAutopilotService(pool),
 		Audit:     workflow.NewAuditService(pool),
 		Inbox:     workflow.NewInboxService(pool),
+		Reply:     workflow.NewReplyService(pool),
 	}
 	return appServices{Deps: deps}, nil
 }

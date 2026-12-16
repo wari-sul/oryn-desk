@@ -1,15 +1,61 @@
 /* ORYN Desk console tweaks. All colors use Tabler vars so light and dark themes adapt. */
 :focus-visible { outline: 2px solid var(--tblr-primary); outline-offset: 2px; border-radius: 4px; }
 
-.tenant-box { border-top: 1px solid var(--tblr-border-color); padding-top: 0.75rem; }
+/* Sidebar footer keeps clear of the screen edge. */
+.tenant-box { border-top: 1px solid var(--tblr-border-color); padding: 0.9rem 1rem 1rem; margin-top: 1rem; }
 
-/* Inbox thread bubbles. Inbound aligns left, outbound aligns right. */
-.thread { display: flex; flex-direction: column; gap: 0.5rem; }
-.thread .message { border: 1px solid var(--tblr-border-color); border-radius: 0.5rem; padding: 0.5rem 0.75rem; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); max-width: 85%; overflow-wrap: break-word; }
+/* Page headers live outside .page-body with breathing room. */
+.page-header-outer { padding-top: 1.25rem; padding-bottom: 0.25rem; }
+.page-header-outer .page-header { margin-bottom: 0.75rem; }
+.page-body { padding-top: 0.75rem; }
+
+/* Dashboard attention lists. */
+.attention-list .list-group-item { padding: 0.65rem 1rem; }
+.attention-list .list-group-item:hover { background: var(--tblr-active-bg); }
+
+/* Inbox three-pane layout. Desktop fills the viewport; each pane scrolls. */
+.inbox-layout { display: flex; gap: 0.9rem; align-items: stretch; min-height: 0; }
+.inbox-list-col { width: 320px; flex: 0 0 320px; min-width: 0; }
+.inbox-thread-col { flex: 1 1 auto; min-width: 0; display: flex; }
+.inbox-details-col { width: 300px; flex: 0 0 300px; min-width: 0; }
+.inbox-card { display: flex; flex-direction: column; min-height: 0; width: 100%; }
+.inbox-scroll { overflow-y: auto; min-height: 0; }
+.inbox-list-scroll { max-height: calc(100vh - 15rem); }
+.inbox-thread-scroll { flex: 1 1 auto; }
+.inbox-details-scroll { max-height: calc(100vh - 15rem); }
+
+/* Full viewport inbox on desktop: the page itself does not scroll. */
+@media (min-width: 992px) {
+  .page-body:has(#inbox-main) { height: calc(100vh - 13.5rem); overflow: hidden; }
+  .page-body:has(#inbox-main) > [data-page-body] { height: 100%; }
+  .inbox-layout { height: 100%; }
+  .inbox-list-col, .inbox-thread-col, .inbox-details-col { min-height: 0; }
+  .inbox-card { height: 100%; max-height: 100%; }
+}
+
+/* Conversation list rows: calm density. */
+#conversation-list .conv-row { display: flex; gap: 0.6rem; padding: 0.7rem 0.9rem; align-items: flex-start; }
+#conversation-list .conv-main { min-width: 0; flex: 1; }
+#conversation-list .conv-top { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; }
+#conversation-list .conv-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#conversation-list .conv-time { color: var(--tblr-secondary); font-size: 0.75rem; white-space: nowrap; flex-shrink: 0; }
+#conversation-list .conv-prop { color: var(--tblr-secondary); font-size: 0.8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#conversation-list .conv-preview { color: var(--tblr-secondary); font-size: 0.85rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#conversation-list .list-group-item[aria-current="page"] { border-left: 3px solid var(--tblr-primary); background: var(--tblr-active-bg); }
+
+/* Thread bubbles with sender and short time. */
+.thread { display: flex; flex-direction: column; gap: 0.6rem; }
+.thread .message { border: 1px solid var(--tblr-border-color); border-radius: 0.75rem; padding: 0.55rem 0.8rem; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); max-width: 82%; overflow-wrap: break-word; }
 .message-inbound { align-self: flex-start; margin-right: 2rem; }
-.message-outbound { align-self: flex-end; margin-left: 2rem; background: var(--tblr-active-bg); }
-.message-meta { font-size: 0.75rem; color: var(--tblr-secondary); margin-bottom: 0.25rem; }
+.message-outbound { align-self: flex-end; margin-left: 2rem; background: var(--tblr-active-bg); border-color: var(--tblr-border-color); }
+.message-meta { font-size: 0.75rem; color: var(--tblr-secondary); margin-bottom: 0.25rem; display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
 
+/* Composer pinned under the thread. */
+.composer { border-top: 1px solid var(--tblr-border-color); padding: 0.8rem 1rem 1rem; background: var(--tblr-bg-surface); }
+.composer textarea { min-height: 5.5rem; resize: vertical; }
+.composer-actions { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
+
+/* Draft output blocks. */
 .draft-output { white-space: pre-wrap; overflow-wrap: break-word; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); border: 1px solid var(--tblr-border-color); padding: 0.75rem; border-radius: 0.5rem; }
 
 /* Priority and status badges without an explicit bg-* class. */
@@ -25,9 +71,6 @@
 .table td, .table th { overflow-wrap: break-word; }
 .table-responsive { border-radius: inherit; }
 
-/* Active conversation in the inbox list. */
-#conversation-list .list-group-item[aria-current="page"] { border-left: 3px solid var(--tblr-primary); background: var(--tblr-active-bg); }
-
 /* Sidebar icons align with labels. */
 .navbar-vertical .nav-link-icon { display: inline-flex; align-items: center; }
 
@@ -38,10 +81,26 @@
 #htmx-error { margin-bottom: 1rem; }
 .htmx-loading { display: inline-flex; align-items: center; }
 
+/* Top bar stays a single header on mobile. */
+.topbar .navbar-toggler { border: 0; }
+@media (max-width: 991.98px) {
+  .navbar-vertical .navbar-brand { display: none; }
+  .navbar-vertical .container-fluid { padding-top: 0; padding-bottom: 0; }
+}
+
+/* Inbox mobile: list screen then thread screen with back link. */
+.inbox-back { display: none; }
 @media (max-width: 991.98px) {
   .thread .message { max-width: 100%; }
   .message-inbound { margin-right: 0; }
   .message-outbound { margin-left: 0; }
+  .inbox-layout { flex-direction: column; }
+  .inbox-list-col, .inbox-thread-col, .inbox-details-col { width: 100%; flex: 1 1 auto; }
+  .inbox-list-scroll, .inbox-details-scroll { max-height: none; }
+  .inbox-layout.has-detail .inbox-list-col { display: none; }
+  .inbox-layout:not(.has-detail) .inbox-thread-col,
+  .inbox-layout:not(.has-detail) .inbox-details-col { display: none; }
+  .inbox-back { display: inline-flex; }
 }
 
 @media (prefers-reduced-motion: reduce) {

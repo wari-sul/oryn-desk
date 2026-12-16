@@ -15,13 +15,14 @@ import (
 )
 
 type reservationView struct {
-	ID           uuid.UUID
-	PropertyID   uuid.UUID
-	Status       string
-	CheckIn      *time.Time
-	CheckOut     *time.Time
-	GuestName    string
-	PropertyName string
+	ID               uuid.UUID
+	PropertyID       uuid.UUID
+	Status           string
+	CheckIn          *time.Time
+	CheckOut         *time.Time
+	GuestName        string
+	PropertyName     string
+	PropertyTimezone string
 }
 
 // CheckInLabel formats check-in for select labels without a template func.
@@ -42,7 +43,7 @@ func (s *Server) listReservations(ctx context.Context, tenantID uuid.UUID) ([]re
 		// tenant_id equality) so names cannot leak across tenants.
 		rows, err := tx.Query(ctx, `
 			SELECT r.id, r.property_id, r.status, r.check_in, r.check_out,
-			       COALESCE(p.name, ''), COALESCE(g.name, '')
+			       COALESCE(p.name, ''), COALESCE(g.name, ''), COALESCE(p.timezone, 'UTC')
 			FROM reservations r
 			LEFT JOIN properties p ON p.tenant_id = r.tenant_id AND p.id = r.property_id
 			LEFT JOIN guests g ON g.tenant_id = r.tenant_id AND g.id = r.guest_id
@@ -53,7 +54,7 @@ func (s *Server) listReservations(ctx context.Context, tenantID uuid.UUID) ([]re
 		defer rows.Close()
 		for rows.Next() {
 			var v reservationView
-			if err := rows.Scan(&v.ID, &v.PropertyID, &v.Status, &v.CheckIn, &v.CheckOut, &v.PropertyName, &v.GuestName); err != nil {
+			if err := rows.Scan(&v.ID, &v.PropertyID, &v.Status, &v.CheckIn, &v.CheckOut, &v.PropertyName, &v.GuestName, &v.PropertyTimezone); err != nil {
 				return err
 			}
 			out = append(out, v)
@@ -70,6 +71,12 @@ func (s *Server) sandboxData(r *http.Request, p *Principal) dashboardData {
 	}
 	if res, err := s.listReservations(r.Context(), p.TenantID); err == nil {
 		data.Reservations = res
+	}
+	if convs, err := s.inbox.ListConversations(r.Context(), p.TenantID); err == nil {
+		if len(convs) > 20 {
+			convs = convs[:20]
+		}
+		data.Conversations = convs
 	}
 	data.SandboxInput = sandboxInputView{Language: "en", HostTone: "warm_professional"}
 	return data
@@ -253,4 +260,37 @@ func (s *Server) sandboxEval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderDashboard(w, r, "sandbox.html", data)
+}
+
+// sandboxSimulate moves the thread simulator out of the inbox workflow.
+// It takes a conversation plus a guest message and queues the draft job,
+// then sends the host to the thread.
+func (s *Server) sandboxSimulate(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	convID, err := uuid.Parse(strings.TrimSpace(r.FormValue("conversation_id")))
+	if err != nil {
+		http.Error(w, "conversation is required", http.StatusBadRequest)
+		return
+	}
+	body := strings.TrimSpace(r.FormValue("message"))
+	if body == "" {
+		body = strings.TrimSpace(r.FormValue("body"))
+	}
+	if body == "" {
+		http.Error(w, "message is required", http.StatusBadRequest)
+		return
+	}
+	lang := validLanguage(r.FormValue("language"))
+	if _, err := s.messaging.SimulateGuestMessage(r.Context(), p.TenantID, convID, body, lang); err != nil {
+		s.writeActionError(w, r, "web: sandbox simulate", err)
+		return
+	}
+	http.Redirect(w, r, "/inbox/"+convID.String(), http.StatusSeeOther)
 }
