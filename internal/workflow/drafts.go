@@ -154,6 +154,9 @@ func (s *PGDraftService) ApproveAndEnqueueSend(ctx context.Context, tenantID, dr
 			WHERE tenant_id = $1 AND id = $2`, tenantID, draftID, actorPtr(actorUserID), msgID); err != nil {
 			return fmt.Errorf("workflow: mark draft approved: %w", err)
 		}
+		if err := resolveHoldReviewItemsTx(ctx, tx, tenantID, conversationID); err != nil {
+			return err
+		}
 		payload, err := json.Marshal(sendMessagePayload{
 			MessageID:      msgID.String(),
 			ConversationID: conversationID.String(),
@@ -217,10 +220,22 @@ func retryFailedDraftSend(ctx context.Context, tx pgx.Tx, tenantID, draftID, con
 	return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), "draft.reapproved", draftID.String(), meta)
 }
 
+func resolveHoldReviewItemsTx(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE action_items SET status = 'done', updated_at = now()
+		WHERE tenant_id = $1 AND conversation_id = $2
+		  AND kind = 'hold_review' AND status IN ('open', 'escalated')`,
+		tenantID, conversationID); err != nil {
+		return fmt.Errorf("workflow: resolve hold review items: %w", err)
+	}
+	return nil
+}
+
 func (s *PGDraftService) RejectDraft(ctx context.Context, tenantID, draftID, actorUserID uuid.UUID) error {
 	return store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
 		var status string
-		err := tx.QueryRow(ctx, `SELECT status FROM drafts WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, draftID).Scan(&status)
+		var conversationID uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT status, conversation_id FROM drafts WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, draftID).Scan(&status, &conversationID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: draft %s", ErrNotFound, draftID)
 		}
@@ -234,6 +249,9 @@ func (s *PGDraftService) RejectDraft(ctx context.Context, tenantID, draftID, act
 			UPDATE drafts SET status = 'rejected', updated_at = now()
 			WHERE tenant_id = $1 AND id = $2 AND status = 'draft'`, tenantID, draftID); err != nil {
 			return fmt.Errorf("workflow: reject draft: %w", err)
+		}
+		if err := resolveHoldReviewItemsTx(ctx, tx, tenantID, conversationID); err != nil {
+			return err
 		}
 		return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), "draft.rejected", draftID.String(), nil)
 	})

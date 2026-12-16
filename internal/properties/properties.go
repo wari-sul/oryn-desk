@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/store"
 )
 
@@ -33,7 +34,7 @@ const (
 
 const propertyColumns = `id, tenant_id, integration_id, external_id, name, address, timezone,
 	check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, door_code_mode,
-	archived_at, ai_replies_enabled, reply_instructions, host_tone,
+	archived_at, ai_replies_enabled, reply_instructions, hold_topics, host_tone,
 	wifi_name, wifi_password, door_code, access_instructions, metadata, created_at, updated_at`
 
 // Service manages manual tenant properties and their reply settings.
@@ -71,7 +72,8 @@ type ReplySettingsInput struct {
 	AutopilotEnabled  *bool
 	HostTone          *string // empty string means inherit the tenant default
 	ReplyInstructions *string
-	DoorCodeMode      *string // fixed | phone_last4 | none
+	DoorCodeMode      *string   // fixed | phone_last4 | none
+	HoldTopics        *[]string // subset of events.HoldTopics; nil leaves unchanged
 }
 
 // PGService is the Postgres-backed property service.
@@ -91,7 +93,7 @@ func scanProperty(row interface{ Scan(...any) error }) (store.Property, error) {
 	err := row.Scan(&p.ID, &p.TenantID, &p.IntegrationID, &p.ExternalID, &p.Name, &p.Address,
 		&p.Timezone, &p.CheckInTime, &p.CheckOutTime, &p.PreCheckinWindowHours, &p.AutopilotEnabled,
 		&p.DoorCodeMode, &p.ArchivedAt, &p.AIRepliesEnabled, &p.ReplyInstructions,
-		&p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
+		&p.HoldTopics, &p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
 		&p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
@@ -364,6 +366,24 @@ func validDoorCodeMode(m string) bool {
 	return false
 }
 
+func validateHoldTopics(topics []string) ([]string, error) {
+	seen := make(map[string]bool, len(topics))
+	for _, raw := range topics {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if !events.IsHoldTopic(v) {
+			return nil, fmt.Errorf("%w: hold_topics contains invalid topic %q", ErrValidation, raw)
+		}
+		seen[v] = true
+	}
+	out := make([]string, 0, len(seen))
+	for _, canonical := range events.HoldTopics {
+		if seen[canonical] {
+			out = append(out, canonical)
+		}
+	}
+	return out, nil
+}
+
 func (s *PGService) UpdateReplySettings(ctx context.Context, tenantID, propertyID, actorUserID uuid.UUID, in ReplySettingsInput) (store.Property, error) {
 	var updated store.Property
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
@@ -377,6 +397,8 @@ func (s *PGService) UpdateReplySettings(ctx context.Context, tenantID, propertyI
 		}
 		aiEnabled, autopilot := cur.AIRepliesEnabled, cur.AutopilotEnabled
 		tone, instructions, mode := cur.HostTone, cur.ReplyInstructions, cur.DoorCodeMode
+		holdTopics := make([]string, len(cur.HoldTopics))
+		copy(holdTopics, cur.HoldTopics)
 		changed := []string{}
 		if in.AIRepliesEnabled != nil {
 			aiEnabled = *in.AIRepliesEnabled
@@ -410,18 +432,29 @@ func (s *PGService) UpdateReplySettings(ctx context.Context, tenantID, propertyI
 			mode = v
 			changed = append(changed, "door_code_mode")
 		}
+		if in.HoldTopics != nil {
+			v, err := validateHoldTopics(*in.HoldTopics)
+			if err != nil {
+				return err
+			}
+			holdTopics = v
+			changed = append(changed, "hold_topics")
+		}
 		row := tx.QueryRow(ctx, `
 			UPDATE properties SET ai_replies_enabled = $3, autopilot_enabled = $4, host_tone = $5,
-				reply_instructions = $6, door_code_mode = $7, updated_at = now()
+				reply_instructions = $6, door_code_mode = $7, hold_topics = $8, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2 RETURNING `+propertyColumns,
-			tenantID, propertyID, aiEnabled, autopilot, tone, instructions, mode)
+			tenantID, propertyID, aiEnabled, autopilot, tone, instructions, mode, holdTopics)
 		p, err := scanProperty(row)
 		if err != nil {
 			return fmt.Errorf("properties: update reply settings: %w", err)
 		}
 		updated = p
-		return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), "property.reply_settings_updated", propertyID,
-			map[string]any{"changed_fields": changed})
+		meta := map[string]any{"changed_fields": changed}
+		if in.HoldTopics != nil {
+			meta["hold_topics"] = holdTopics
+		}
+		return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), "property.reply_settings_updated", propertyID, meta)
 	})
 	if err != nil {
 		return store.Property{}, err

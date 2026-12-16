@@ -596,10 +596,11 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 	autopilotEnabled := false
 	propertyTone := ""
 	aiRepliesEnabled := true
+	var holdTopics []string
 	if propertyID.Valid {
 		var archivedAt *time.Time
-		err := tx.QueryRow(ctx, `SELECT autopilot_enabled, host_tone, ai_replies_enabled, archived_at FROM properties WHERE tenant_id = $1 AND id = $2`,
-			job.TenantID, propertyID).Scan(&autopilotEnabled, &propertyTone, &aiRepliesEnabled, &archivedAt)
+		err := tx.QueryRow(ctx, `SELECT autopilot_enabled, host_tone, ai_replies_enabled, archived_at, hold_topics FROM properties WHERE tenant_id = $1 AND id = $2`,
+			job.TenantID, propertyID).Scan(&autopilotEnabled, &propertyTone, &aiRepliesEnabled, &archivedAt, &holdTopics)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("workflow: load property: %w", err)
 		}
@@ -835,10 +836,36 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 		}
 	}
 
-	// Autopilot gate: escalated or guardrail-blocked drafts never auto-send,
-	// and a conversation with any open escalation stays manual.
+	heldTopics := ai.MatchHeldTopics(triggerBody, holdTopics)
+	if !escalated && !stale && autopilotEnabled && len(heldTopics) > 0 {
+		labels := make([]string, 0, len(heldTopics))
+		for _, topic := range heldTopics {
+			labels = append(labels, ai.HoldTopicLabel(topic))
+		}
+		title := "Held for review: " + strings.Join(labels, ", ")
+		details := "Always ask me first rule matched: " + strings.Join(heldTopics, ", ") + ". Review and approve the draft before sending."
+		var exists bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
+			WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'hold_review'
+			  AND status IN ('open', 'escalated') AND details = $3)`,
+			job.TenantID, p.ConversationID, details).Scan(&exists)
+		if err != nil {
+			return fmt.Errorf("workflow: check hold action item: %w", err)
+		}
+		if !exists {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO action_items (tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
+				VALUES ($1, $2, $3, $4, 'hold_review', $5, $6, 'high', 'open')`,
+				job.TenantID, p.ConversationID, reservationID, propertyID, title, details); err != nil {
+				return fmt.Errorf("workflow: insert hold action item: %w", err)
+			}
+		}
+	}
+
+	// Autopilot gate: escalated, guardrail-blocked, or held-topic drafts never
+	// auto-send, and a conversation with any open escalation stays manual.
 	autopilotAllowed := autopilotEnabled && !escalated && !stale && turnRes.Guardrail.Allowed && conversationStatus != "escalated" &&
-		ai.HasEscalationCoverage(guestLanguage)
+		len(heldTopics) == 0 && ai.HasEscalationCoverage(guestLanguage)
 	if autopilotAllowed {
 		var openEscalation bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
@@ -990,6 +1017,9 @@ func loadExistingTurnTx(ctx context.Context, tx pgx.Tx, tenantID, conversationID
 		Guardrail          ai.GuardrailResult `json:"guardrail"`
 		Escalated          bool               `json:"escalated"`
 		EscalationCategory string             `json:"escalation_category"`
+		DetectedTopics     []string           `json:"detected_topics"`
+		HeldTopics         []string           `json:"held_topics"`
+		HoldTopic          string             `json:"hold_topic"`
 	}
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return ai.TurnResult{}, false, fmt.Errorf("workflow: decode existing ai turn: %w", err)
@@ -1000,6 +1030,9 @@ func loadExistingTurnTx(ctx context.Context, tx pgx.Tx, tenantID, conversationID
 		Guardrail:          stored.Guardrail,
 		Escalated:          stored.Escalated,
 		EscalationCategory: stored.EscalationCategory,
+		DetectedTopics:     stored.DetectedTopics,
+		HeldTopics:         stored.HeldTopics,
+		HoldTopic:          stored.HoldTopic,
 		Response:           raw,
 	}, true, nil
 }
