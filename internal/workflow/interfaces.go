@@ -71,6 +71,7 @@ type ActionItemView struct {
 	PropertyID     *uuid.UUID
 	PropertyName   string
 	Channel        string
+	GuestName      string
 	Kind           string
 	Title          string
 	Details        string

@@ -39,10 +39,11 @@ func (s *PGActionItemService) ListActionItems(ctx context.Context, tenantID uuid
 func queryActionItems(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, openOnly bool, conversationID *uuid.UUID) ([]ActionItemView, error) {
 	q := `
 		SELECT a.id, a.conversation_id, a.property_id, COALESCE(p.name, ''),
-		       COALESCE(c.channel, ''), a.kind, a.title, a.details, a.priority, a.status, a.created_at
+		       COALESCE(c.channel, ''), COALESCE(g.name, ''), a.kind, a.title, a.details, a.priority, a.status, a.created_at
 		FROM action_items a
 		LEFT JOIN properties p ON p.tenant_id = a.tenant_id AND p.id = a.property_id
 		LEFT JOIN conversations c ON c.tenant_id = a.tenant_id AND c.id = a.conversation_id
+		LEFT JOIN guests g ON g.tenant_id = c.tenant_id AND g.id = c.guest_id
 		WHERE a.tenant_id = $1 AND (a.property_id IS NULL OR p.archived_at IS NULL)
 		  AND NOT EXISTS (SELECT 1 FROM conversations c2
 		    JOIN properties p2 ON p2.tenant_id = c2.tenant_id AND p2.id = c2.property_id
@@ -67,7 +68,7 @@ func queryActionItems(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, openOn
 	out := []ActionItemView{}
 	for rows.Next() {
 		var v ActionItemView
-		if err := rows.Scan(&v.ID, &v.ConversationID, &v.PropertyID, &v.PropertyName, &v.Channel,
+		if err := rows.Scan(&v.ID, &v.ConversationID, &v.PropertyID, &v.PropertyName, &v.Channel, &v.GuestName,
 			&v.Kind, &v.Title, &v.Details, &v.Priority, &v.Status, &v.CreatedAt); err != nil {
 			return nil, fmt.Errorf("workflow: scan action item: %w", err)
 		}

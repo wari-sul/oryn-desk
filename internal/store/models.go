@@ -73,6 +73,7 @@ type Property struct {
 	AIRepliesEnabled      bool            `json:"ai_replies_enabled"`
 	ReplyInstructions     string          `json:"reply_instructions"`
 	HoldTopics            []string        `json:"hold_topics"`
+	ReplyLanguage         string          `json:"reply_language"` // guest or en
 	HostTone              string          `json:"host_tone"`
 	WifiName              string          `json:"wifi_name"`
 	WifiPassword          string          `json:"-"`

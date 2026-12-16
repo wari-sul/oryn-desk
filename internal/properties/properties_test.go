@@ -349,3 +349,26 @@ func TestHoldTopicsSettingsValidationAuditAndIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestReplyLanguageSetting(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenantAndActor(t, e, tenantA, "ta")
+		prop, err := e.svc.CreateProperty(e.ctx, tenantA, actorID, properties.CreateInput{Name: "Lang Loft"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prop.ReplyLanguage != "guest" {
+			t.Fatalf("default ReplyLanguage = %q, want guest", prop.ReplyLanguage)
+		}
+		set := func(v string) (string, error) {
+			p, err := e.svc.UpdateReplySettings(e.ctx, tenantA, prop.ID, actorID, properties.ReplySettingsInput{ReplyLanguage: &v})
+			return p.ReplyLanguage, err
+		}
+		if got, err := set("en"); err != nil || got != "en" {
+			t.Fatalf("set en = %q, %v", got, err)
+		}
+		if _, err := set("de"); !errors.Is(err, properties.ErrValidation) {
+			t.Fatalf("set de err = %v, want ErrValidation", err)
+		}
+	})
+}

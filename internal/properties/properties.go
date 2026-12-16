@@ -34,7 +34,7 @@ const (
 
 const propertyColumns = `id, tenant_id, integration_id, external_id, name, address, timezone,
 	check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, door_code_mode,
-	archived_at, ai_replies_enabled, reply_instructions, hold_topics, host_tone,
+	archived_at, ai_replies_enabled, reply_instructions, hold_topics, reply_language, host_tone,
 	wifi_name, wifi_password, door_code, access_instructions, metadata, created_at, updated_at`
 
 // Service manages manual tenant properties and their reply settings.
@@ -74,6 +74,7 @@ type ReplySettingsInput struct {
 	ReplyInstructions *string
 	DoorCodeMode      *string   // fixed | phone_last4 | none
 	HoldTopics        *[]string // subset of events.HoldTopics; nil leaves unchanged
+	ReplyLanguage     *string   // guest or en; nil leaves unchanged
 }
 
 // PGService is the Postgres-backed property service.
@@ -93,7 +94,7 @@ func scanProperty(row interface{ Scan(...any) error }) (store.Property, error) {
 	err := row.Scan(&p.ID, &p.TenantID, &p.IntegrationID, &p.ExternalID, &p.Name, &p.Address,
 		&p.Timezone, &p.CheckInTime, &p.CheckOutTime, &p.PreCheckinWindowHours, &p.AutopilotEnabled,
 		&p.DoorCodeMode, &p.ArchivedAt, &p.AIRepliesEnabled, &p.ReplyInstructions,
-		&p.HoldTopics, &p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
+		&p.HoldTopics, &p.ReplyLanguage, &p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
 		&p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }
@@ -399,6 +400,7 @@ func (s *PGService) UpdateReplySettings(ctx context.Context, tenantID, propertyI
 		tone, instructions, mode := cur.HostTone, cur.ReplyInstructions, cur.DoorCodeMode
 		holdTopics := make([]string, len(cur.HoldTopics))
 		copy(holdTopics, cur.HoldTopics)
+		language := cur.ReplyLanguage
 		changed := []string{}
 		if in.AIRepliesEnabled != nil {
 			aiEnabled = *in.AIRepliesEnabled
@@ -440,11 +442,19 @@ func (s *PGService) UpdateReplySettings(ctx context.Context, tenantID, propertyI
 			holdTopics = v
 			changed = append(changed, "hold_topics")
 		}
+		if in.ReplyLanguage != nil {
+			v := strings.ToLower(strings.TrimSpace(*in.ReplyLanguage))
+			if v != "guest" && v != "en" {
+				return fmt.Errorf("%w: reply_language %q must be guest or en", ErrValidation, *in.ReplyLanguage)
+			}
+			language = v
+			changed = append(changed, "reply_language")
+		}
 		row := tx.QueryRow(ctx, `
 			UPDATE properties SET ai_replies_enabled = $3, autopilot_enabled = $4, host_tone = $5,
-				reply_instructions = $6, door_code_mode = $7, hold_topics = $8, updated_at = now()
+				reply_instructions = $6, door_code_mode = $7, hold_topics = $8, reply_language = $9, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2 RETURNING `+propertyColumns,
-			tenantID, propertyID, aiEnabled, autopilot, tone, instructions, mode, holdTopics)
+			tenantID, propertyID, aiEnabled, autopilot, tone, instructions, mode, holdTopics, language)
 		p, err := scanProperty(row)
 		if err != nil {
 			return fmt.Errorf("properties: update reply settings: %w", err)

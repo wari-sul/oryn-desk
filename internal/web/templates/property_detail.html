@@ -455,6 +455,11 @@
             <label class="form-check"><input class="form-check-input" type="radio" name="autopilot_enabled" value="true"{{if $.Property.AutopilotEnabled}} checked{{end}}><span class="form-check-label">Send automatically</span></label>
           </div>
           <div class="mb-3">
+            <div class="form-label">Reply language</div>
+            <label class="form-check"><input class="form-check-input" type="radio" name="reply_language" value="guest"{{if ne $.Property.ReplyLanguage "en"}} checked{{end}}><span class="form-check-label">Same as the guest writes</span></label>
+            <label class="form-check"><input class="form-check-input" type="radio" name="reply_language" value="en"{{if eq $.Property.ReplyLanguage "en"}} checked{{end}}><span class="form-check-label">Always English</span></label>
+          </div>
+          <div class="mb-3">
             <label class="form-label" for="reply-tone">Tone</label>
             <select class="form-select" id="reply-tone" name="host_tone">
               <option value=""{{if eq $.Property.HostTone ""}} selected{{end}}>Use workspace default</option>

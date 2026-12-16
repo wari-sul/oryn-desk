@@ -77,6 +77,7 @@ type PropertyContext struct {
 	AIRepliesEnabled     bool
 	ReplyInstructions    string
 	HoldTopics           []string
+	ReplyLanguage        string // guest or en; empty means guest
 	Archived             bool
 }
 
