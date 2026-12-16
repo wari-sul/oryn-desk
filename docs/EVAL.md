@@ -85,15 +85,21 @@ unless autopilot applies), `escalate` means the hard-escalation path,
 ## Recorded run (2026-12-15)
 
 The dashboard sandbox (`POST /sandbox/eval`) and `Engine.RunEval(nil)` run
-`ai.DefaultEvalCases()` with the deterministic fake provider. Recorded
-result: 10/10 cases passed (check-in/check-out times, Wi-Fi, parking, total
-price, and all five hard escalation categories), both in `go test` and in
-the deployed staging smoke. The fixture-level scenario checks for access
-window, tenant isolation, guardrail replacement, and autopilot suppression
-live in `internal/knowledge`, `internal/ai`, `internal/workflow`, and
-`internal/web` tests. Live DeepSeek smoke is env-gated and was not run
-because no `LLM_API_KEY` is configured; staging runs the fake provider and
-records `model=fake` in `ai_turns`.
+`ai.DefaultEvalCases()` (check-in/check-out times, Wi-Fi, parking, total
+price, and all five hard escalation categories). Recorded results:
+- Local and CI unit tests with the deterministic fake provider: 10/10 pass.
+- Deployed staging smoke with the real DeepSeek provider (`deepseek-flash`,
+  thinking enabled, effort high): the sandbox eval suite reported no failing
+  cases in run `1797383445-1276852`; live provider tool-call and
+  `reasoning_content` round-trip tests also pass (`TestLiveDeepSeekSmoke`
+  0.53s, `TestLiveDeepSeekThinkingToolRoundTrip` 2.79s).
+
+The fixture-level scenario checks for access window, tenant isolation,
+guardrail replacement, and autopilot suppression live in
+`internal/knowledge`, `internal/ai`, `internal/workflow`, and `internal/web`
+tests. With no `LLM_API_KEY`, the fake provider is used and records
+`model=fake` in `ai_turns`; staging now uses real DeepSeek when the key is
+configured.
 
 ## Running the checks
 

@@ -1,7 +1,7 @@
 # MVP verification evidence
 
-Date: 2026-12-15. Compiled from raw command output and GitHub/Coolify state
-captured during the takeover and staging deploy.
+Date: 2026-12-16. Compiled from raw command output and GitHub/Coolify state
+captured during implementation, staging deploy, and DeepSeek live validation.
 
 ## Deployed staging
 
@@ -14,9 +14,12 @@ captured during the takeover and staging deploy.
   `disu9mnycp2wrbq4nopcydp1`, migrate `mzf35ny4nfs3gyburpwlrpti`, postgres
   `uhx5ugqefcibhrepjfukfnss`. Service and runtime components were
   `running:healthy`; migrate exited 0 after applying migrations.
-- Image: `ghcr.io/wari-sul/oryn-desk:sha-41ad03c`, digest
-  `sha256:1ab2fdd966ec4873f3349d227d4ec77456afac00dca3236e01cd3180161f9a4e`.
-- Live Compose source matches `deploy/compose.yml` at commit `41ad03c`.
+- Image: `ghcr.io/wari-sul/oryn-desk:sha-f80cbde`, digest
+  `sha256:8df96f0f7473178844107918e14c2b4da351c7d0aecc7894ef319533114e8af6`.
+- Live Compose source matches `deploy/compose.yml` at commit `f80cbde`.
+- Provider settings on staging: `LLM_BASE_URL=https://api.deepseek.com`,
+  `LLM_MODEL=deepseek-flash`, `LLM_THINKING=enabled`,
+  `LLM_REASONING_EFFORT=high`, real key stored in Coolify env only.
 - Secrets are not in the repo; staging values live in the Coolify service
   environment and a root-only local copy at
   `/root/.config/oryn-desk/staging.env` (mode 600). Demo owner email:
@@ -24,16 +27,44 @@ captured during the takeover and staging deploy.
 
 ## Commits and CI
 
-- `2f34402` integration: wire real services into serve and worker (#11).
-  PR CI run 49645082405: static pass, test pass, e2e-smoke pass, image
-  skipped (PR).
-- `41ad03c` deploy: make Coolify compose self-contained and least-privilege
-  (#12). PR CI run 49645981111: static pass, test pass, e2e-smoke pass.
-- `41ad03c` main CI run 49646352437: success, including `image` job pushing
-  `sha-41ad03c` and `latest` to GHCR.
+- `510feac` ai: add DeepSeek thinking controls and reasoning round-trip (#14).
+  PR CI run 49687060531 success; main CI run 49687294634 success incl image.
+- `0469e9f` fix: avoid false guardrail blocks on credential negation words
+  (#15). PR CI run 49688291135 success; main CI run 49688512428 success incl
+  image.
+- `f80cbde` fix: require credential-shaped tokens in guardrail disclosures
+  (#16). PR CI run 49689468176 success; main CI run 49689689308 success incl
+  image.
 - Earlier merged lane PRs: #1 L0 foundation, #3 L0 demo seed, #7 L1 auth,
   #9 L2 PMS adapter, #4 L3 sync/knowledge, #8 L5 AI runtime, #5 L6 host
-  workflow, #10 seed/test alignment, #6 L4 messaging/queue, #2 L7 dashboard.
+  workflow, #10 seed/test alignment, #6 L4 messaging/queue, #2 L7 dashboard,
+  #11 integration wiring, #12 Coolify compose hardening, #13 evidence/docs.
+
+## DeepSeek live verification
+
+- Local env-gated live tests using the staging key from a root-only env file
+  (key never printed):
+  - `TestLiveDeepSeekSmoke`: PASS 0.53s.
+  - `TestLiveDeepSeekThinkingToolRoundTrip`: PASS 2.79s, including a real
+    tool call and `reasoning_content` passed back on the follow-up request.
+- Staging live sandbox turn with real DeepSeek: model `deepseek-flash`,
+  latency ~3.1s, prompt 2208 tokens / completion 832 tokens, Guardrail
+  `Allowed`, draft grounded in property knowledge and transparently flagged
+  missing check-in/parking details instead of inventing them.
+- Staging full smoke with real DeepSeek, run `1797383445-1276852`, all 14
+  checks passed: signed mock webhook -> inbox draft -> approve/send ->
+  escalation webhook -> sandbox eval with no failing cases -> logout redirect.
+
+## DeepSeek thinking mode
+
+- DeepSeek docs define thinking control as OpenAI-format request fields
+  `thinking: {"type": "enabled"|"disabled"}` and `reasoning_effort` `low`,
+  `high`, or `max`, with thinking enabled by default at `high`.
+- `LLM_THINKING` and `LLM_REASONING_EFFORT` are wired through config and
+  `OpenAIProviderWithOptions`; staging sets both explicitly.
+- With tools and thinking enabled, DeepSeek requires `reasoning_content` to
+  be passed back on assistant messages in later rounds; the provider and
+  engine now preserve and return it. It is not written to `ai_turns`.
 
 ## Local verification (raw commands)
 
@@ -43,16 +74,16 @@ Docker `golang:1.27.5-bookworm` against PG19/pgvector on port 15439:
 gofmt -l .                 # no output
 go vet ./...               # clean
 go test -race -shuffle=on -count=1 ./...
-ok github.com/wari-sul/oryn-desk/internal/ai         5.215s
-ok github.com/wari-sul/oryn-desk/internal/config     1.020s
-ok github.com/wari-sul/oryn-desk/internal/events     1.069s
-ok github.com/wari-sul/oryn-desk/internal/knowledge  2.982s
-ok github.com/wari-sul/oryn-desk/internal/pms        1.032s
-ok github.com/wari-sul/oryn-desk/internal/queue     16.705s
-ok github.com/wari-sul/oryn-desk/internal/store     19.122s
-ok github.com/wari-sul/oryn-desk/internal/sync       6.709s
-ok github.com/wari-sul/oryn-desk/internal/web       11.398s
-ok github.com/wari-sul/oryn-desk/internal/workflow  14.864s
+ok github.com/wari-sul/oryn-desk/internal/ai         4.833s
+ok github.com/wari-sul/oryn-desk/internal/config     1.014s
+ok github.com/wari-sul/oryn-desk/internal/events     1.016s
+ok github.com/wari-sul/oryn-desk/internal/knowledge  3.976s
+ok github.com/wari-sul/oryn-desk/internal/pms        1.033s
+ok github.com/wari-sul/oryn-desk/internal/queue     13.751s
+ok github.com/wari-sul/oryn-desk/internal/store     15.669s
+ok github.com/wari-sul/oryn-desk/internal/sync       5.594s
+ok github.com/wari-sul/oryn-desk/internal/web        9.824s
+ok github.com/wari-sul/oryn-desk/internal/workflow  13.916s
 ```
 
 Local binary `migrate` + `seed` + `serve` + `worker` + `scripts/e2e-smoke.sh`
@@ -65,41 +96,15 @@ created all four roles with correct NOSUPERUSER/BYPASSRLS flags, and both
 `oryn_desk_runtime` and `oryn_desk_owner` password logins succeeded; stack
 and volume were removed.
 
-## Staging smoke (2026-12-15T21:09Z)
+## Staging health and boundaries
 
-`scripts/e2e-smoke.sh` against `https://oryn-desk.orpheusai.app` with
-`SKIP_METRICS=1` (the metrics port is internal-only):
-
-```
-PASS: /healthz
-PASS: /metrics skipped (SKIP_METRICS set)
-PASS: login and CSRF extraction
-PASS: signed mock webhook accepted
-PASS: conversation appeared in inbox
-PASS: draft found for review
-PASS: draft approve POST returned 303
-PASS: draft reached approved/sent state
-PASS: signed mock webhook accepted (escalation)
-PASS: escalation surfaced (action item or inbox)
-PASS: sandbox eval suite passed
-PASS: after logout /inbox returned 303
-PASS: after logout / returned 303
-PASS: ORYN Desk smoke complete (run 1797369381-790408)
-```
-
-Additional staging checks: valid-payload request with a bad webhook signature
-returned HTTP 401; `GET /metrics` on the public domain returned HTTP 404;
-`/healthz` returned `ok` with valid TLS; authenticated `/inbox`, `/properties`,
-and `/sandbox` rendered seeded data (Sunny Loft, Marina Penthouse, Clara
-Morales, Mateo Silva).
-
-## Backups
-
-Coolify volume backup schedule created on `postgres-data`:
-`frequency=0 2 * * *`, enabled, local retention 7 days / 7 copies,
-`save_s3=false`, timeout 600s. A manual `backup_run` was queued against the
-schedule. S3 destination attach is still a human action (see
-`docs/DEPLOY.md`).
+- `GET /healthz` returns `ok` with valid TLS; `/login` 200; public `/metrics`
+  returns 404; valid-payload bad webhook signature returns 401.
+- Authenticated `/inbox`, `/properties`, and `/sandbox` render seeded data
+  (Sunny Loft, Marina Penthouse, Clara Morales, Mateo Silva).
+- Coolify volume backup schedule enabled on `postgres-data` at `0 2 * * *`,
+  7-day / 7-copy local retention; initial backup queued. S3 destination
+  attach remains a human action (see `docs/DEPLOY.md`).
 
 ## Versions pinned
 
@@ -117,8 +122,6 @@ schedule. S3 destination attach is still a human action (see
 ## Deferred / known gaps
 
 - Hostaway adapter is P1 and not implemented; mock adapter is complete.
-- Live DeepSeek API smoke not run; `LLM_API_KEY` is empty on staging and the
-  deterministic fake provider is used (`ai_turns.model = fake`).
 - S3 backup destination is not attached; staging backups are local only.
   Restore drill runbook exists in `docs/DEPLOY.md` but was not executed.
 - Metrics remain internal-only; remote smoke uses `SKIP_METRICS=1` while CI
