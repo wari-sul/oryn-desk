@@ -47,6 +47,13 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 	messages = append(messages, ChatMessage{Role: "user", Content: req.GuestMessage})
 
 	executor := NewToolExecutor(e.pool, req)
+	// Persist a code-detected escalation before the provider call so a model
+	// outage cannot swallow it. Sandbox turns never touch the DB.
+	if hardOK && !req.Sandbox {
+		if _, err := executor.EnsureEscalated(ctx, hardCategory, "Guest message flagged: "+hardCategory); err != nil {
+			return TurnResult{}, err
+		}
+	}
 	var toolOutputs []string
 	var executedCalls []ToolCall
 	var reply string

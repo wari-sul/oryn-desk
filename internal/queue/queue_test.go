@@ -465,3 +465,44 @@ func TestPoolMaxConnsFloorSupportsNestedWorkerTx(t *testing.T) {
 		}
 	})
 }
+
+func TestRequeueDead(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "requeue-1")
+		c := newConsumer(t, e, nil)
+		runUntil(t, e, c, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error {
+			return queue.Permanent(errors.New("nope"))
+		}, tenantA, id, "dead")
+
+		var requeued bool
+		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			var err error
+			requeued, err = queue.RequeueDead(e.ctx, tx, tenantA, "requeue-1")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !requeued {
+			t.Fatal("RequeueDead = false, want true for a dead job")
+		}
+		if status, attempts := jobState(t, e, tenantA, id); status != "queued" || attempts != 0 {
+			t.Fatalf("after requeue status=%q attempts=%d, want queued/0", status, attempts)
+		}
+		runUntil(t, e, c, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error {
+			return nil
+		}, tenantA, id, "done")
+
+		err = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			var err error
+			requeued, err = queue.RequeueDead(e.ctx, tx, tenantA, "requeue-1")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if requeued {
+			t.Fatal("RequeueDead = true for a completed job, want false")
+		}
+	})
+}
