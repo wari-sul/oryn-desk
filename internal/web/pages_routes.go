@@ -24,6 +24,9 @@ func (s *Server) RegisterDashboardRoutes(
 	requireCSRF func(http.Handler) http.Handler,
 ) {
 	auth := func(h http.Handler) http.Handler { return wrap(h, requireAuth) }
+	authRole := func(h http.Handler, roles ...string) http.Handler {
+		return wrap(wrapRole(h, requireRole, roles...), requireAuth)
+	}
 	// Form POSTs get a bounded body before CSRF parsing reads it. The
 	// webhook route below keeps its own larger limit and is not wrapped.
 	authCSRF := func(h http.Handler) http.Handler {
@@ -47,22 +50,26 @@ func (s *Server) RegisterDashboardRoutes(
 	mux.Handle("GET /properties", auth(http.HandlerFunc(s.propertiesPage)))
 	mux.Handle("POST /properties", authRoleCSRF(http.HandlerFunc(s.propertiesCreate), "owner", "manager"))
 	mux.Handle("GET /properties/{id}", auth(http.HandlerFunc(s.propertyDetailPage)))
+	mux.Handle("GET /properties/{id}/import", authRole(http.HandlerFunc(s.propertyImportPage), "owner", "manager"))
+	mux.Handle("GET /properties/{id}/access", auth(http.HandlerFunc(s.propertyAccessPage)))
+	mux.Handle("GET /properties/{id}/replies", auth(http.HandlerFunc(s.propertyRepliesPage)))
+	mux.Handle("GET /properties/{id}/simulate", auth(http.HandlerFunc(s.propertySimulatePage)))
+	mux.Handle("GET /properties/{id}/details", auth(http.HandlerFunc(s.propertyDetailsPage)))
 	mux.Handle("POST /properties/{id}/basics", authRoleCSRF(http.HandlerFunc(s.propertyBasicsUpdate), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/reply", authRoleCSRF(http.HandlerFunc(s.propertyReplyUpdate), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/archive", authRoleCSRF(http.HandlerFunc(s.propertyArchive), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/sections", authRoleCSRF(http.HandlerFunc(s.sectionCreate), "owner", "manager"))
-	mux.Handle("POST /properties/{id}/sections/{sectionID}", authRoleCSRF(http.HandlerFunc(s.sectionUpdate), "owner", "manager"))
-	mux.Handle("POST /properties/{id}/sections/{sectionID}/delete", authRoleCSRF(http.HandlerFunc(s.sectionDelete), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/sections/move", authRoleCSRF(http.HandlerFunc(s.sectionMove), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/sections/bulk-visibility", authRoleCSRF(http.HandlerFunc(s.sectionBulkVisibility), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/sections/{sectionID}", authRoleCSRF(http.HandlerFunc(s.sectionUpdate), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/sections/{sectionID}/visibility", authRoleCSRF(http.HandlerFunc(s.sectionVisibility), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/sections/{sectionID}/delete", authRoleCSRF(http.HandlerFunc(s.sectionDelete), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/knowledge/import/preview", authRoleCSRF(http.HandlerFunc(s.importPreview), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/knowledge/import/save", authRoleCSRF(http.HandlerFunc(s.importSave), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/knowledge/import", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeImport), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/test-links", authRoleCSRF(http.HandlerFunc(s.testBookingCreate), "owner", "manager"))
 	mux.Handle("POST /inbox/{id}/test-links/{linkID}/revoke", authCSRF(http.HandlerFunc(s.testLinkRevoke)))
-	mux.Handle("POST /properties/{id}/knowledge/form", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeForm), "owner", "manager"))
-	mux.Handle("POST /properties/{id}/knowledge/text", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeText), "owner", "manager"))
-	mux.Handle("POST /properties/{id}/knowledge/import", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeImport), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/access", authRoleCSRF(http.HandlerFunc(s.propertyAccessUpdateUI), "owner", "manager"))
-	mux.Handle("POST /properties/{id}/autopilot", authRoleCSRF(http.HandlerFunc(s.propertyAutopilot), "owner", "manager"))
 
 	mux.Handle("GET /action-items", auth(http.HandlerFunc(s.actionItemsPage)))
 	mux.Handle("POST /action-items/{id}/resolve", authCSRF(http.HandlerFunc(s.actionItemResolve)))

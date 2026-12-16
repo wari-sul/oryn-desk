@@ -107,23 +107,6 @@ func (s *Server) getProperty(ctx context.Context, tenantID, id uuid.UUID) (*prop
 	return out, err
 }
 
-func knowledgeFieldsFromBundle(items []structFields) map[string]string {
-	out := map[string]string{}
-	for _, it := range items {
-		var m map[string]any
-		if len(it.Fields) == 0 {
-			continue
-		}
-		if err := json.Unmarshal(it.Fields, &m); err != nil {
-			continue
-		}
-		for k, v := range m {
-			out[k] = knowledgeValueToString(v)
-		}
-	}
-	return out
-}
-
 // knowledgeValueToString renders arrays as a readable comma list so PMS
 // imports like ["wifi","pool"] never show as Go slice brackets.
 func knowledgeValueToString(v any) string {
@@ -141,10 +124,6 @@ func knowledgeValueToString(v any) string {
 	default:
 		return fmt.Sprint(v)
 	}
-}
-
-type structFields struct {
-	Fields json.RawMessage
 }
 
 func (s *Server) propertiesPage(w http.ResponseWriter, r *http.Request) {
@@ -170,167 +149,53 @@ func (s *Server) propertiesPage(w http.ResponseWriter, r *http.Request) {
 // keys render nothing, so the query value is never echoed into the page.
 func savedMessage(key string) string {
 	switch key {
-	case "knowledge":
-		return "Structured knowledge saved."
-	case "sop":
-		return "SOP notes saved."
 	case "import":
 		return "PMS import finished."
 	case "access":
 		return "Access settings saved."
-	case "autopilot":
-		return "Autopilot setting saved."
 	case "basics":
 		return "Property details saved."
 	case "reply":
 		return "Reply settings saved."
 	case "archived":
 		return "Property archived."
-	case "sections":
-		return "Knowledge sections saved."
 	case "imported":
 		return "Markdown import finished."
+	case "topic_created":
+		return "Topic added."
+	case "topic_saved":
+		return "Topic saved."
+	case "topic_deleted":
+		return "Topic deleted."
+	case "topic_moved":
+		return "Topic order updated."
+	case "visibility":
+		return "Topic visibility updated."
 	default:
 		return ""
 	}
 }
 
 func propertySavedURL(id uuid.UUID, key string) string {
+	if key == "" {
+		return "/properties/" + id.String()
+	}
 	return "/properties/" + id.String() + "?saved=" + key
 }
 
+func propertyTabSavedURL(id uuid.UUID, tab, key string) string {
+	base := "/properties/" + id.String()
+	if tab != "" && tab != "knowledge" {
+		base += "/" + tab
+	}
+	if key == "" {
+		return base
+	}
+	return base + "?saved=" + key
+}
+
 func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
-	p := s.requirePrincipal(w, r)
-	if p == nil {
-		return
-	}
-	id, ok := parsePathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	data, err := s.propertyDetailData(r, p, id)
-	if err != nil {
-		s.writePropsError(w, r, "web: load property", err)
-		return
-	}
-	if data == nil {
-		http.Error(w, "not found", http.StatusNotFound)
-		return
-	}
-	s.renderDashboard(w, r, "property_detail.html", *data)
-}
-
-func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
-	p := s.requirePrincipal(w, r)
-	if p == nil {
-		return
-	}
-	id, ok := parsePathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	// Start from the existing form JSON so keys the template does not
-	// submit (for example trash or early_checkin) survive a save.
-	merged := map[string]any{}
-	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
-		for _, item := range bundle.Items {
-			if item.Source != "form" || len(item.Fields) == 0 {
-				continue
-			}
-			var existing map[string]any
-			if json.Unmarshal(item.Fields, &existing) == nil {
-				merged = existing
-			}
-			break
-		}
-	}
-	for _, key := range []string{"quiet_hours", "parking", "pets", "check_in_notes", "amenities"} {
-		if _, present := r.PostForm[key]; present {
-			v := strings.TrimSpace(r.FormValue(key))
-			if key == "amenities" {
-				v = normalizeAmenitiesInput(v)
-			}
-			merged[key] = v
-		}
-	}
-	raw, _ := json.Marshal(merged)
-	title := strings.TrimSpace(r.FormValue("title"))
-	if title == "" {
-		title = "Property knowledge"
-	}
-	if err := s.knowledge.UpsertForm(r.Context(), p.TenantID, id, raw, title); err != nil {
-		s.writeActionError(w, r, "web: save structured knowledge", err)
-		return
-	}
-	s.postSuccess(w, r, propertySavedURL(id, "knowledge"), "", dashboardData{Title: "Properties", Principal: p})
-}
-
-// normalizeAmenitiesInput keeps the amenities round-trip stable: legacy
-// bracket strings like "[wifi pool]" become "wifi, pool", and comma or
-// newline lists are canonicalized with one comma separator.
-func normalizeAmenitiesInput(v string) string {
-	v = strings.TrimSpace(v)
-	if len(v) >= 2 && strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
-		v = strings.TrimSpace(v[1 : len(v)-1])
-	}
-	if v == "" {
-		return ""
-	}
-	parts := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '\n' || r == ';' })
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
-		}
-		// Split legacy space-joined bracket content.
-		if !strings.Contains(v, ",") && len(parts) == 1 {
-			for _, w := range strings.Fields(p) {
-				if w != "" {
-					out = append(out, w)
-				}
-			}
-			continue
-		}
-		out = append(out, p)
-	}
-	return strings.Join(out, ", ")
-}
-
-func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {
-	p := s.requirePrincipal(w, r)
-	if p == nil {
-		return
-	}
-	id, ok := parsePathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	text := strings.TrimSpace(r.FormValue("free_text"))
-	if text == "" {
-		text = strings.TrimSpace(r.FormValue("text"))
-	}
-	if text == "" {
-		text = strings.TrimSpace(r.FormValue("body"))
-	}
-	if text == "" {
-		http.Error(w, "free_text is required", http.StatusBadRequest)
-		return
-	}
-	title := strings.TrimSpace(r.FormValue("title"))
-	if err := s.knowledge.UpsertFreeText(r.Context(), p.TenantID, id, text, title); err != nil {
-		s.writeActionError(w, r, "web: save free text knowledge", err)
-		return
-	}
-	s.postSuccess(w, r, propertySavedURL(id, "sop"), "", dashboardData{Title: "Properties", Principal: p})
+	s.renderPropertyTab(w, r, "knowledge")
 }
 
 func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request) {
@@ -465,7 +330,7 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	} else if s.audit != nil {
 		_ = s.audit.Record(r.Context(), p.TenantID, &p.UserID, "property.access.update", id.String(), metadata)
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "access"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertyTabSavedURL(id, "access", "access"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 // maxPreCheckinWindowHours caps the window at 30 days, far below any
@@ -488,30 +353,4 @@ func parseBoolValue(v string) bool {
 	default:
 		return false
 	}
-}
-
-func (s *Server) propertyAutopilot(w http.ResponseWriter, r *http.Request) {
-	p := s.requirePrincipal(w, r)
-	if p == nil {
-		return
-	}
-	id, ok := parsePathUUID(w, r, "id")
-	if !ok {
-		return
-	}
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	enabled := false
-	if _, present := r.PostForm["enabled"]; present {
-		enabled = parseBoolValue(r.FormValue("enabled"))
-	} else if _, present := r.PostForm["autopilot_enabled"]; present {
-		enabled = parseBoolValue(r.FormValue("autopilot_enabled"))
-	}
-	if err := s.autopilot.SetAutopilot(r.Context(), p.TenantID, id, p.UserID, enabled); err != nil {
-		s.writeActionError(w, r, "web: set autopilot", err)
-		return
-	}
-	s.postSuccess(w, r, propertySavedURL(id, "autopilot"), "", dashboardData{Title: "Properties", Principal: p})
 }

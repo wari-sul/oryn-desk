@@ -478,13 +478,17 @@ func (m *mockFixedActions) ReopenActionItem(context.Context, uuid.UUID, uuid.UUI
 type mockSessionAuth struct {
 	owner *web.Principal
 	agent *web.Principal
+	other *web.Principal
 }
 
 func newMockSessionAuth() *mockSessionAuth {
 	agent := ownerPrincipal()
 	agent.Role = "agent"
 	agent.Email = "agent@example.com"
-	return &mockSessionAuth{owner: ownerPrincipal(), agent: agent}
+	other := ownerPrincipal()
+	other.TenantID = otherTenantID
+	other.Email = "other@example.com"
+	return &mockSessionAuth{owner: ownerPrincipal(), agent: agent, other: other}
 }
 
 func (m *mockSessionAuth) Login(context.Context, string, string) (*web.Principal, string, error) {
@@ -492,10 +496,14 @@ func (m *mockSessionAuth) Login(context.Context, string, string) (*web.Principal
 }
 
 func (m *mockSessionAuth) PrincipalForToken(_ context.Context, token string) (*web.Principal, error) {
-	if token == "agent-session" {
+	switch token {
+	case "agent-session":
 		return m.agent, nil
+	case "other-session":
+		return m.other, nil
+	default:
+		return m.owner, nil
 	}
-	return m.owner, nil
 }
 
 func (m *mockSessionAuth) Logout(context.Context, string) error { return nil }
@@ -568,7 +576,9 @@ func authedRequest(t *testing.T, method, path string, p *web.Principal, form url
 	}
 	if p != nil {
 		session := "owner-session"
-		if p.Role == "agent" {
+		if p.TenantID == otherTenantID {
+			session = "other-session"
+		} else if p.Role == "agent" {
 			session = "agent-session"
 		}
 		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: session})
@@ -658,7 +668,7 @@ func TestPropertyDetail(t *testing.T) {
 	agent := agentPrincipal()
 	path := "/properties/" + testPropID.String()
 
-	t.Run("detail has every section", func(t *testing.T) {
+	t.Run("knowledge tab renders topics, filters, suggested topics, and legacy entries", func(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := serveRequest(h, authedRequest(t, "GET", path, owner, nil))
 		if rec.Code != http.StatusOK {
@@ -666,40 +676,105 @@ func TestPropertyDetail(t *testing.T) {
 		}
 		body := rec.Body.String()
 		for _, want := range []string{
-			"Harbor View Apartment", `href="#basics"`, `href="#access"`, `href="#knowledge"`, `href="#reply"`, `href="#test"`,
-			"quiet_hours", "Import from PMS", "Still missing", "door_code_mode", "reply_instructions",
-			"test-links", "Archive property", "cannot be undone",
-			"released only to confirmed guests", "always go to a person",
+			"Harbor View Apartment",
+			`href="/properties/` + testPropID.String() + `"`,
+			`href="/properties/` + testPropID.String() + `/access"`,
+			`href="/properties/` + testPropID.String() + `/replies"`,
+			`href="/properties/` + testPropID.String() + `/simulate"`,
+			`href="/properties/` + testPropID.String() + `/details"`,
+			"Missing:", "Import file", "+ Add topic",
+			"Read-only", "Earlier form", "Earlier notes",
 		} {
 			if !strings.Contains(body, want) {
-				t.Fatalf("detail missing %q", want)
+				t.Fatalf("knowledge tab missing %q", want)
+			}
+		}
+		for _, removed := range []string{"Structured knowledge", "Free-text SOP", "Knowledge history", "Import from PMS"} {
+			if strings.Contains(body, removed) {
+				t.Fatalf("knowledge tab without integration must not contain %q", removed)
 			}
 		}
 	})
 
-	t.Run("agent sees no credentials", func(t *testing.T) {
+	t.Run("pms button appears only when integration is linked", func(t *testing.T) {
 		h := newPropsHarness(t)
-		rec := serveRequest(h, authedRequest(t, "GET", path, agent, nil))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("agent detail = %d", rec.Code)
+		integID := uuid.New()
+		p := h.props.props[testPropID]
+		p.IntegrationID = &integID
+		h.props.props[testPropID] = p
+		rec := serveRequest(h, authedRequest(t, "GET", path, owner, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Import from PMS") {
+			t.Fatalf("linked property missing Import from PMS button: %d", rec.Code)
 		}
-		body := rec.Body.String()
-		for _, leak := range []string{"secret-pass", "4242", "Side gate"} {
-			if strings.Contains(body, leak) {
-				t.Fatalf("agent detail leaked %q", leak)
+	})
+
+	t.Run("each tab renders its own URL", func(t *testing.T) {
+		h := newPropsHarness(t)
+		cases := []struct {
+			suffix string
+			wants  []string
+		}{
+			{"/import", []string{"Import topics from Markdown", "200 KB limit", "Preview topics"}},
+			{"/access", []string{"door_code_mode", "wifi_password", "pre_checkin_window_hours", "Only confirmed guests inside the pre-check-in window get these."}},
+			{"/replies", []string{"AI replies", "Draft for me to review", "Send automatically", "reply_instructions", "Always comes to you", "Complaints", "Refunds"}},
+			{"/simulate", []string{"test-links", "Simulate as guest"}},
+			{"/details", []string{"Save details", "Archive property", "cannot be undone"}},
+		}
+		for _, tc := range cases {
+			rec := serveRequest(h, authedRequest(t, "GET", path+tc.suffix, owner, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", tc.suffix, rec.Code)
+			}
+			body := rec.Body.String()
+			for _, want := range tc.wants {
+				if !strings.Contains(body, want) {
+					t.Fatalf("GET %s missing %q", tc.suffix, want)
+				}
 			}
 		}
 	})
 
-	t.Run("unknown property is a clean 404", func(t *testing.T) {
+	t.Run("agent sees no credentials and cannot open import", func(t *testing.T) {
+		h := newPropsHarness(t)
+		for _, suffix := range []string{"", "/access", "/replies", "/simulate", "/details"} {
+			rec := serveRequest(h, authedRequest(t, "GET", path+suffix, agent, nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("agent GET %s = %d", suffix, rec.Code)
+			}
+			body := rec.Body.String()
+			for _, leak := range []string{"secret-pass", "4242", "Side gate"} {
+				if strings.Contains(body, leak) {
+					t.Fatalf("agent %s leaked %q", suffix, leak)
+				}
+			}
+		}
+		rec := serveRequest(h, authedRequest(t, "GET", path+"/import", agent, nil))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent GET /import = %d, want 403", rec.Code)
+		}
+	})
+
+	t.Run("removed routes return 404 or 405", func(t *testing.T) {
+		h := newPropsHarness(t)
+		for _, removed := range []string{"/knowledge/form", "/knowledge/text", "/autopilot"} {
+			rec := serveRequest(h, authedRequest(t, "POST", path+removed, owner, url.Values{}))
+			if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("removed route %s = %d, want 404/405", removed, rec.Code)
+			}
+		}
+	})
+
+	t.Run("unknown property is a clean 404 across tabs", func(t *testing.T) {
 		h := newPropsHarness(t)
 		missing := "/properties/12121212-1212-4121-8121-121212121212"
-		rec := serveRequest(h, authedRequest(t, "GET", missing, owner, nil))
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("missing = %d, want 404", rec.Code)
-		}
-		if strings.Contains(rec.Body.String(), "Harbor View") {
-			t.Fatalf("404 leaked property content")
+		for _, suffix := range []string{"", "/import", "/access", "/replies", "/simulate", "/details"} {
+			rec := serveRequest(h, authedRequest(t, "GET", missing+suffix, owner, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("missing %s = %d, want 404", suffix, rec.Code)
+			}
+			if strings.Contains(rec.Body.String(), "Harbor View") {
+				t.Fatalf("404 leaked property content")
+			}
 		}
 	})
 }
@@ -709,21 +784,24 @@ func TestBasicsReplyAccessArchive(t *testing.T) {
 	agent := agentPrincipal()
 	base := "/properties/" + testPropID.String()
 
-	t.Run("basics save", func(t *testing.T) {
+	t.Run("details save preserves window when omitted", func(t *testing.T) {
 		h := newPropsHarness(t)
 		form := url.Values{
 			"name": {"Harbor View Apartment"}, "address": {"12 Harbor Lane"},
 			"timezone": {"America/New_York"}, "check_in_time": {"16:00"},
-			"check_out_time": {"10:00"}, "pre_checkin_window_hours": {"48"},
+			"check_out_time": {"10:00"},
 		}
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/basics", owner, form))
 		if rec.Code != http.StatusSeeOther || h.props.basics != 1 {
-			t.Fatalf("basics = %d basics=%d", rec.Code, h.props.basics)
+			t.Fatalf("basics = %d basics=%d body=%s", rec.Code, h.props.basics, rec.Body.String())
 		}
-		if loc := rec.Header().Get("Location"); loc != base+"?saved=basics" {
+		if loc := rec.Header().Get("Location"); loc != base+"/details?saved=basics" {
 			t.Fatalf("location = %q", loc)
 		}
-		rec = serveRequest(h, authedRequest(t, "GET", base+"?saved=basics", owner, nil))
+		if h.props.props[testPropID].PreCheckinWindowHours != 24 {
+			t.Fatalf("window = %d, want preserved 24", h.props.props[testPropID].PreCheckinWindowHours)
+		}
+		rec = serveRequest(h, authedRequest(t, "GET", base+"/details?saved=basics", owner, nil))
 		if !strings.Contains(rec.Body.String(), "Property details saved.") {
 			t.Fatalf("basics flash missing")
 		}
@@ -739,12 +817,15 @@ func TestBasicsReplyAccessArchive(t *testing.T) {
 		if rec.Code != http.StatusSeeOther || h.props.replies != 1 {
 			t.Fatalf("reply = %d replies=%d body=%s", rec.Code, h.props.replies, rec.Body.String())
 		}
+		if loc := rec.Header().Get("Location"); loc != base+"/replies?saved=reply" {
+			t.Fatalf("location = %q", loc)
+		}
 	})
 
 	t.Run("agent cannot write", func(t *testing.T) {
-		for _, p := range []string{"/basics", "/reply", "/access", "/archive"} {
+		for _, p := range []string{"/basics", "/reply", "/access", "/archive", "/sections", "/sections/bulk-visibility"} {
 			h := newPropsHarness(t)
-			rec := serveRequest(h, authedRequest(t, "POST", base+p, agent, url.Values{"confirm": {"yes"}}))
+			rec := serveRequest(h, authedRequest(t, "POST", base+p, agent, url.Values{"confirm": {"yes"}, "visibility": {"guest"}}))
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("agent POST %s = %d, want 403", p, rec.Code)
 			}
@@ -763,11 +844,14 @@ func TestBasicsReplyAccessArchive(t *testing.T) {
 		h := newPropsHarness(t)
 		form := url.Values{
 			"wifi_name": {"HarborWifi"}, "access_instructions": {"Side gate."},
-			"door_code_mode": {"phone_last4"},
+			"door_code_mode": {"phone_last4"}, "pre_checkin_window_hours": {"12"},
 		}
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/access", owner, form))
 		if rec.Code != http.StatusSeeOther {
 			t.Fatalf("access = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if loc := rec.Header().Get("Location"); loc != base+"/access?saved=access" {
+			t.Fatalf("location = %q", loc)
 		}
 	})
 
@@ -811,7 +895,9 @@ func TestSectionsCRUD(t *testing.T) {
 		if h.sections.secs[testPropID][0].Visibility != knowledge.VisibilityHost {
 			t.Fatalf("new section must default to host only")
 		}
-		_ = id
+		if loc := rec.Header().Get("Location"); !strings.Contains(loc, "topic="+id.String()) {
+			t.Fatalf("create redirect = %q, want selected topic", loc)
+		}
 	})
 
 	t.Run("empty title is a 400", func(t *testing.T) {
@@ -822,15 +908,15 @@ func TestSectionsCRUD(t *testing.T) {
 		}
 	})
 
-	t.Run("update edit and reorder delete", func(t *testing.T) {
+	t.Run("update edit, visibility toggle, bulk visibility, reorder, and delete", func(t *testing.T) {
 		h := newPropsHarness(t)
-		for _, title := range []string{"First", "Second"} {
+		for _, title := range []string{"First", "Second", "Third"} {
 			rec := serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{"title": {title}, "body": {"Body " + title}}))
 			if rec.Code != http.StatusSeeOther {
 				t.Fatalf("create %s = %d", title, rec.Code)
 			}
 		}
-		first, second := sectionID(t, h, 0), sectionID(t, h, 1)
+		first, second, third := sectionID(t, h, 0), sectionID(t, h, 1), sectionID(t, h, 2)
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/sections/"+first.String(), owner,
 			url.Values{"title": {"First edited"}, "body": {"New body"}, "visibility": {"guest"}}))
 		if rec.Code != http.StatusSeeOther {
@@ -839,6 +925,33 @@ func TestSectionsCRUD(t *testing.T) {
 		if got := h.sections.secs[testPropID][0]; got.Title != "First edited" || got.Visibility != "guest" {
 			t.Fatalf("updated = %+v", got)
 		}
+
+		// One-click visibility toggle flips second to guest and back to host.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/"+second.String()+"/visibility", owner,
+			url.Values{"visibility": {"guest"}}))
+		if rec.Code != http.StatusSeeOther || h.sections.secs[testPropID][1].Visibility != "guest" {
+			t.Fatalf("toggle guest = %d vis=%q", rec.Code, h.sections.secs[testPropID][1].Visibility)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/"+second.String()+"/visibility", owner,
+			url.Values{"visibility": {"host"}}))
+		if rec.Code != http.StatusSeeOther || h.sections.secs[testPropID][1].Visibility != "host" {
+			t.Fatalf("toggle host = %d vis=%q", rec.Code, h.sections.secs[testPropID][1].Visibility)
+		}
+
+		// Bulk visibility updates only selected IDs; unselected third stays host.
+		bulk := url.Values{"visibility": {"guest"}, "section_ids": {first.String(), second.String()}}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/bulk-visibility", owner, bulk))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("bulk guest = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if h.sections.secs[testPropID][1].Visibility != "guest" || h.sections.secs[testPropID][2].Visibility != "host" {
+			t.Fatalf("bulk visibility leaked to unselected row: %+v", h.sections.secs[testPropID])
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/bulk-visibility", owner, url.Values{"visibility": {"guest"}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("empty bulk selection = %d, want 400", rec.Code)
+		}
+
 		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/move", owner,
 			url.Values{"section_id": {second.String()}, "direction": {"up"}}))
 		if rec.Code != http.StatusSeeOther {
@@ -848,13 +961,130 @@ func TestSectionsCRUD(t *testing.T) {
 			t.Fatalf("second section did not move up")
 		}
 		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/"+first.String()+"/delete", owner, url.Values{}))
-		if rec.Code != http.StatusSeeOther || len(h.sections.secs[testPropID]) != 1 {
+		if rec.Code != http.StatusSeeOther || len(h.sections.secs[testPropID]) != 2 {
 			t.Fatalf("delete = %d remaining=%d", rec.Code, len(h.sections.secs[testPropID]))
 		}
+		_ = third
 		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/move", owner,
 			url.Values{"section_id": {second.String()}, "direction": {"sideways"}}))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("bad direction = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("host-only topics never become guest visible through any action", func(t *testing.T) {
+		h := newPropsHarness(t)
+		// Create host-only topic without explicit visibility.
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{
+			"title": {"Owner alarm"}, "body": {"Panel is behind coat closet."},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("create host topic = %d", rec.Code)
+		}
+		// Create a second guest topic so reorder and bulk actions have another target.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{
+			"title": {"Parking"}, "body": {"Spot 4."}, "visibility": {"guest"},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("create guest topic = %d", rec.Code)
+		}
+		hostID, guestID := sectionID(t, h, 0), sectionID(t, h, 1)
+
+		// Updating title/body without visibility MUST preserve host visibility.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/"+hostID.String(), owner, url.Values{
+			"title": {"Owner alarm updated"}, "body": {"Still internal."},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("update without visibility = %d", rec.Code)
+		}
+		if h.sections.secs[testPropID][0].Visibility != knowledge.VisibilityHost {
+			t.Fatalf("update without visibility flipped host-only topic to %q", h.sections.secs[testPropID][0].Visibility)
+		}
+
+		// Reorder must preserve host visibility.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/move", owner, url.Values{
+			"section_id": {hostID.String()}, "direction": {"down"},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("move = %d", rec.Code)
+		}
+		for _, sec := range h.sections.secs[testPropID] {
+			if sec.ID == hostID && sec.Visibility != knowledge.VisibilityHost {
+				t.Fatalf("reorder flipped host-only topic to %q", sec.Visibility)
+			}
+		}
+
+		// Bulk visibility on the guest topic must leave the host topic untouched.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/bulk-visibility", owner, url.Values{
+			"visibility": {"guest"}, "section_ids": {guestID.String()},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("bulk = %d", rec.Code)
+		}
+		for _, sec := range h.sections.secs[testPropID] {
+			if sec.ID == hostID && sec.Visibility != knowledge.VisibilityHost {
+				t.Fatalf("bulk action flipped unselected host-only topic to %q", sec.Visibility)
+			}
+		}
+
+		// One-click toggle rejects empty or bogus visibility values.
+		for _, bad := range []string{"", "public", "all"} {
+			rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/"+hostID.String()+"/visibility", owner, url.Values{
+				"visibility": {bad},
+			}))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("bad visibility %q = %d, want 400", bad, rec.Code)
+			}
+			for _, sec := range h.sections.secs[testPropID] {
+				if sec.ID == hostID && sec.Visibility != knowledge.VisibilityHost {
+					t.Fatalf("bad visibility request flipped host-only topic to %q", sec.Visibility)
+				}
+			}
+		}
+
+		// Import without ticking guest keeps imported topics host-only.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/save", owner, url.Values{
+			"markdown": {"## Staff notes\nSpare key with building desk."}, "include": {"0"},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("import save = %d", rec.Code)
+		}
+		for _, sec := range h.sections.secs[testPropID] {
+			if sec.Title == "Staff notes" && sec.Visibility != knowledge.VisibilityHost {
+				t.Fatalf("imported topic without guest tick became %q", sec.Visibility)
+			}
+		}
+	})
+
+	t.Run("cross-tenant isolation and missing csrf rejected", func(t *testing.T) {
+		h := newPropsHarness(t)
+		other := ownerPrincipal()
+		other.TenantID = otherTenantID
+
+		// Other tenant cannot view property tabs.
+		for _, suffix := range []string{"", "/access", "/replies", "/simulate", "/details"} {
+			rec := serveRequest(h, authedRequest(t, "GET", base+suffix, other, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("other tenant GET %s = %d, want 404", suffix, rec.Code)
+			}
+		}
+		// Other tenant cannot mutate topics.
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/sections", other, url.Values{"title": {"X"}, "body": {"Y"}}))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("other tenant POST /sections = %d, want 404", rec.Code)
+		}
+		// Missing CSRF is rejected on write routes.
+		for _, path := range []string{"/sections", "/sections/bulk-visibility", "/access", "/reply", "/basics"} {
+			req := httptest.NewRequest("POST", base+path, strings.NewReader("title=x&body=y"))
+			req.Host = "example.com"
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", "http://example.com")
+			req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "owner-session"})
+			rec := httptest.NewRecorder()
+			h.handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("missing csrf POST %s = %d, want 403", path, rec.Code)
+			}
 		}
 	})
 }
@@ -872,10 +1102,13 @@ func TestImportPreviewAndSave(t *testing.T) {
 			t.Fatalf("preview = %d body=%s", rec.Code, rec.Body.String())
 		}
 		body := rec.Body.String()
-		for _, want := range []string{"House rules", "Wi-Fi", "Seaside2024", "Move these to Access", "Guests can see"} {
+		for _, want := range []string{"House rules", "Wi-Fi", "Seaside2024", "Put this in Access instead", "Guests can see", "Import 2 topics"} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("preview missing %q", want)
 			}
+		}
+		if strings.Contains(body, `name="guest_0" value="1" checked`) || strings.Contains(body, `name="guest_1" value="1" checked`) {
+			t.Fatalf("Guests can see must be off by default in import preview")
 		}
 		if strings.Contains(body, `checked`) && !strings.Contains(body, `name="include"`) {
 			t.Fatalf("preview must carry include checkboxes")
@@ -907,7 +1140,7 @@ func TestImportPreviewAndSave(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("upload preview = %d body=%s", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Body.String(), "Move these to Access") {
+		if !strings.Contains(rec.Body.String(), "Put this in Access instead") {
 			t.Fatalf("upload preview must flag suspect lines")
 		}
 	})
@@ -959,7 +1192,7 @@ func TestImportPreviewAndSave(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("pasted-text preview = %d body=%s", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Body.String(), "Move these to Access") {
+		if !strings.Contains(rec.Body.String(), "Put this in Access instead") {
 			t.Fatalf("pasted text must win over the empty file part")
 		}
 	})

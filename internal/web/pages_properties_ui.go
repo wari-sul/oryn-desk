@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -235,7 +237,7 @@ func parseWindowHours(v string) (int, error) {
 	return n, nil
 }
 
-// propertyBasicsUpdate saves name, address, time zone, and check-in windows.
+// propertyBasicsUpdate saves name, address, time zone, and check-in/out times.
 func (s *Server) propertyBasicsUpdate(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -254,20 +256,23 @@ func (s *Server) propertyBasicsUpdate(w http.ResponseWriter, r *http.Request) {
 	tz := strings.TrimSpace(r.FormValue("timezone"))
 	checkIn := strings.TrimSpace(r.FormValue("check_in_time"))
 	checkOut := strings.TrimSpace(r.FormValue("check_out_time"))
-	window, err := parseWindowHours(strings.TrimSpace(r.FormValue("pre_checkin_window_hours")))
-	if err != nil {
-		http.Error(w, "pre_checkin_window_hours must be an integer between 0 and 720", http.StatusBadRequest)
-		return
-	}
-	if _, err := s.props.UpdateBasics(r.Context(), p.TenantID, id, p.UserID, properties.UpdateBasicsInput{
+	in := properties.UpdateBasicsInput{
 		Name: &name, Address: &address, Timezone: &tz,
 		CheckInTime: &checkIn, CheckOutTime: &checkOut,
-		PreCheckinWindowHours: &window,
-	}); err != nil {
+	}
+	if rawWin := strings.TrimSpace(r.FormValue("pre_checkin_window_hours")); rawWin != "" {
+		window, err := parseWindowHours(rawWin)
+		if err != nil {
+			http.Error(w, "pre_checkin_window_hours must be an integer between 0 and 720", http.StatusBadRequest)
+			return
+		}
+		in.PreCheckinWindowHours = &window
+	}
+	if _, err := s.props.UpdateBasics(r.Context(), p.TenantID, id, p.UserID, in); err != nil {
 		s.writePropsError(w, r, "web: update property basics", err)
 		return
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "basics"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertyTabSavedURL(id, "details", "basics"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 // propertyReplyUpdate saves AI reply preferences and the door code mode.
@@ -299,7 +304,7 @@ func (s *Server) propertyReplyUpdate(w http.ResponseWriter, r *http.Request) {
 		s.writePropsError(w, r, "web: update reply settings", err)
 		return
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "reply"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertyTabSavedURL(id, "replies", "reply"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 // propertyAccessUpdateUI saves Wi-Fi, door code, and arrival instructions,
@@ -357,7 +362,7 @@ func (s *Server) propertyAccessUpdateUI(w http.ResponseWriter, r *http.Request) 
 		if s.audit != nil {
 			_ = s.audit.Record(r.Context(), p.TenantID, &p.UserID, "property.access.update", id.String(), metadata)
 		}
-		s.postSuccess(w, r, propertySavedURL(id, "access"), "", dashboardData{Title: "Properties", Principal: p})
+		s.postSuccess(w, r, propertyTabSavedURL(id, "access", "access"), "", dashboardData{Title: "Properties", Principal: p})
 		return
 	}
 	s.propertyAccessUpdate(w, r)
@@ -393,7 +398,7 @@ func (s *Server) propertyArchive(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/properties?saved=archived", http.StatusSeeOther)
 }
 
-// sectionCreate adds one knowledge section, defaulting to host-only.
+// sectionCreate adds one knowledge topic, defaulting to host-only.
 func (s *Server) sectionCreate(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -410,19 +415,24 @@ func (s *Server) sectionCreate(w http.ResponseWriter, r *http.Request) {
 	visibility := strings.ToLower(strings.TrimSpace(r.FormValue("visibility")))
 	if visibility == "" {
 		visibility = knowledge.VisibilityHost
+	} else if visibility != knowledge.VisibilityHost && visibility != knowledge.VisibilityGuest {
+		http.Error(w, "visibility must be guest or host", http.StatusBadRequest)
+		return
 	}
-	if _, err := s.sections.CreateSection(r.Context(), p.TenantID, id, p.UserID, knowledge.CreateSectionInput{
+	created, err := s.sections.CreateSection(r.Context(), p.TenantID, id, p.UserID, knowledge.CreateSectionInput{
 		Title:      r.FormValue("title"),
 		Body:       r.FormValue("body"),
 		Visibility: visibility,
-	}); err != nil {
+	})
+	if err != nil {
 		s.writePropsError(w, r, "web: create section", err)
 		return
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "sections"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, knowledgeRedirectURL(id, created.ID.String(), "", "", "topic_created"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
-// sectionUpdate edits title, body, and visibility of one section.
+// sectionUpdate edits title, body, and visibility of one topic. Omitting
+// visibility preserves the stored setting so host-only topics never flip.
 func (s *Server) sectionUpdate(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -442,17 +452,106 @@ func (s *Server) sectionUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	title := r.FormValue("title")
 	body := r.FormValue("body")
-	visibility := strings.ToLower(strings.TrimSpace(r.FormValue("visibility")))
-	if _, err := s.sections.UpdateSection(r.Context(), p.TenantID, id, sectionID, p.UserID, knowledge.UpdateSectionInput{
-		Title: &title, Body: &body, Visibility: &visibility,
-	}); err != nil {
+	in := knowledge.UpdateSectionInput{Title: &title, Body: &body}
+	if rawVis := strings.ToLower(strings.TrimSpace(r.FormValue("visibility"))); rawVis != "" {
+		if rawVis != knowledge.VisibilityHost && rawVis != knowledge.VisibilityGuest {
+			http.Error(w, "visibility must be guest or host", http.StatusBadRequest)
+			return
+		}
+		in.Visibility = &rawVis
+	}
+	if _, err := s.sections.UpdateSection(r.Context(), p.TenantID, id, sectionID, p.UserID, in); err != nil {
 		s.writePropsError(w, r, "web: update section", err)
 		return
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "sections"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, knowledgeRedirectURL(id, sectionID.String(), r.FormValue("filter"), r.FormValue("q"), "topic_saved"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
-// sectionDelete removes one knowledge section.
+// sectionVisibility changes one topic's visibility in a single click.
+func (s *Server) sectionVisibility(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	sectionID, ok := parsePathUUID(w, r, "sectionID")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	vis := strings.ToLower(strings.TrimSpace(r.FormValue("visibility")))
+	if vis != knowledge.VisibilityHost && vis != knowledge.VisibilityGuest {
+		http.Error(w, "visibility must be guest or host", http.StatusBadRequest)
+		return
+	}
+	if _, err := s.sections.UpdateSection(r.Context(), p.TenantID, id, sectionID, p.UserID, knowledge.UpdateSectionInput{
+		Visibility: &vis,
+	}); err != nil {
+		s.writePropsError(w, r, "web: update section visibility", err)
+		return
+	}
+	selected := r.FormValue("selected_topic")
+	if selected == "" {
+		selected = sectionID.String()
+	}
+	s.postSuccess(w, r, knowledgeRedirectURL(id, selected, r.FormValue("filter"), r.FormValue("q"), "visibility"), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+// sectionBulkVisibility applies visibility only to the selected topic IDs.
+func (s *Server) sectionBulkVisibility(w http.ResponseWriter, r *http.Request) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	vis := strings.ToLower(strings.TrimSpace(r.FormValue("visibility")))
+	if vis != knowledge.VisibilityHost && vis != knowledge.VisibilityGuest {
+		http.Error(w, "visibility must be guest or host", http.StatusBadRequest)
+		return
+	}
+	rawIDs := r.PostForm["section_ids"]
+	if len(rawIDs) == 0 {
+		http.Error(w, "select at least one topic", http.StatusBadRequest)
+		return
+	}
+	ids := make([]uuid.UUID, 0, len(rawIDs))
+	seen := make(map[uuid.UUID]bool, len(rawIDs))
+	for _, raw := range rawIDs {
+		sid, err := uuid.Parse(strings.TrimSpace(raw))
+		if err != nil {
+			http.Error(w, "invalid topic id", http.StatusBadRequest)
+			return
+		}
+		if !seen[sid] {
+			seen[sid] = true
+			ids = append(ids, sid)
+		}
+	}
+	for _, sid := range ids {
+		if _, err := s.sections.UpdateSection(r.Context(), p.TenantID, id, sid, p.UserID, knowledge.UpdateSectionInput{
+			Visibility: &vis,
+		}); err != nil {
+			s.writePropsError(w, r, "web: bulk update section visibility", err)
+			return
+		}
+	}
+	s.postSuccess(w, r, knowledgeRedirectURL(id, r.FormValue("selected_topic"), r.FormValue("filter"), r.FormValue("q"), "visibility"), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+// sectionDelete removes one knowledge topic.
 func (s *Server) sectionDelete(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -474,10 +573,10 @@ func (s *Server) sectionDelete(w http.ResponseWriter, r *http.Request) {
 		s.writePropsError(w, r, "web: delete section", err)
 		return
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "sections"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, knowledgeRedirectURL(id, "", r.FormValue("filter"), r.FormValue("q"), "topic_deleted"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
-// sectionMove shifts one section up or down and persists the full order.
+// sectionMove shifts one topic up or down and persists the full order.
 func (s *Server) sectionMove(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -532,10 +631,31 @@ func (s *Server) sectionMove(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.postSuccess(w, r, propertySavedURL(id, "sections"), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, knowledgeRedirectURL(id, sectionID.String(), r.FormValue("filter"), r.FormValue("q"), "topic_moved"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
-// importPreview parses pasted or uploaded markdown and shows the sections
+func knowledgeRedirectURL(id uuid.UUID, topicID, filter, query, saved string) string {
+	v := url.Values{}
+	if parsed, err := uuid.Parse(strings.TrimSpace(topicID)); err == nil && parsed != uuid.Nil {
+		v.Set("topic", parsed.String())
+	}
+	if f := normalizeTopicFilter(filter); f != "" && f != "all" {
+		v.Set("filter", f)
+	}
+	if q := strings.TrimSpace(query); q != "" {
+		v.Set("q", q)
+	}
+	if saved != "" {
+		v.Set("saved", saved)
+	}
+	base := "/properties/" + id.String()
+	if encoded := v.Encode(); encoded != "" {
+		return base + "?" + encoded
+	}
+	return base
+}
+
+// importPreview parses pasted or uploaded markdown and shows the topics
 // it would create, with suspect credential lines highlighted.
 func (s *Server) importPreview(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
@@ -563,7 +683,7 @@ func (s *Server) importPreview(w http.ResponseWriter, r *http.Request) {
 		s.writePropsError(w, r, "web: parse markdown", err)
 		return
 	}
-	data, err := s.propertyDetailData(r, p, id)
+	data, err := s.propertyDetailDataForTab(r, p, id, "import")
 	if err != nil {
 		s.writePropsError(w, r, "web: load property", err)
 		return
@@ -572,8 +692,31 @@ func (s *Server) importPreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	data.ImportPreview = &importPreview{Filename: filename, Raw: doc, Sections: parsed}
+	previewRows := make([]importPreviewSection, 0, len(parsed))
+	for _, sec := range parsed {
+		previewRows = append(previewRows, importPreviewSection{
+			Title:        sec.Title,
+			FirstLines:   firstLinesPreview(sec.Body, 2),
+			SuspectLines: sec.SuspectLines,
+		})
+	}
+	data.ImportPreview = &importPreview{Filename: filename, Raw: doc, Sections: previewRows}
 	s.renderDashboard(w, r, "property_detail.html", *data)
+}
+
+func firstLinesPreview(body string, maxLines int) string {
+	var out []string
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		out = append(out, trimmed)
+		if len(out) >= maxLines {
+			break
+		}
+	}
+	return strings.Join(out, "\n")
 }
 
 // readImportDoc prefers an uploaded .md file, falling back to pasted text.
@@ -623,9 +766,9 @@ func readImportDoc(w http.ResponseWriter, r *http.Request) (string, string, erro
 var errImportTooLarge = errors.New("web: import document exceeds the size limit")
 var errImportEmpty = errors.New("web: import document is empty")
 
-// renderImportTooLarge shows a readable size error on the property page.
+// renderImportTooLarge shows a readable size error on the import step.
 func (s *Server) renderImportTooLarge(w http.ResponseWriter, r *http.Request, p *Principal, id uuid.UUID, size int, filename string) {
-	data, err := s.propertyDetailData(r, p, id)
+	data, err := s.propertyDetailDataForTab(r, p, id, "import")
 	if err != nil {
 		s.writePropsError(w, r, "web: load property", err)
 		return
@@ -775,7 +918,7 @@ func (s *Server) testBookingCreate(w http.ResponseWriter, r *http.Request) {
 		s.writePropsError(w, r, "web: create test booking", err)
 		return
 	}
-	data, err := s.propertyDetailData(r, p, id)
+	data, err := s.propertyDetailDataForTab(r, p, id, "simulate")
 	if err != nil {
 		s.writePropsError(w, r, "web: load property", err)
 		return
@@ -844,10 +987,64 @@ func parseLocalDateTime(v string, loc *time.Location) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("invalid datetime %q", v)
 }
 
-// propertyDetailData loads every card on the property page: basics, access,
-// knowledge bundle, sections, and the still-missing checklist. A nil data
-// with a nil error means the property is unknown to this tenant.
+// propertyImportPage, propertyAccessPage, propertyRepliesPage,
+// propertySimulatePage, and propertyDetailsPage each serve one tab URL.
+func (s *Server) propertyImportPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPropertyTab(w, r, "import")
+}
+func (s *Server) propertyAccessPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPropertyTab(w, r, "access")
+}
+func (s *Server) propertyRepliesPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPropertyTab(w, r, "replies")
+}
+func (s *Server) propertySimulatePage(w http.ResponseWriter, r *http.Request) {
+	s.renderPropertyTab(w, r, "simulate")
+}
+func (s *Server) propertyDetailsPage(w http.ResponseWriter, r *http.Request) {
+	s.renderPropertyTab(w, r, "details")
+}
+
+func (s *Server) renderPropertyTab(w http.ResponseWriter, r *http.Request, tab string) {
+	p := s.requirePrincipal(w, r)
+	if p == nil {
+		return
+	}
+	id, ok := parsePathUUID(w, r, "id")
+	if !ok {
+		return
+	}
+	data, err := s.propertyDetailDataForTab(r, p, id, tab)
+	if err != nil {
+		s.writePropsError(w, r, "web: load property", err)
+		return
+	}
+	if data == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	s.renderDashboard(w, r, "property_detail.html", *data)
+}
+
+var suggestedTopicNames = []string{
+	"House rules",
+	"Check-in and check-out",
+	"Parking",
+	"Amenities",
+	"Where things are",
+	"Equipment guides",
+	"Cancellation and fees",
+	"Local tips",
+}
+
+// propertyDetailData loads the property detail model for the default Knowledge tab.
 func (s *Server) propertyDetailData(r *http.Request, p *Principal, id uuid.UUID) (*dashboardData, error) {
+	return s.propertyDetailDataForTab(r, p, id, "knowledge")
+}
+
+// propertyDetailDataForTab loads the shared header, missing links, and the
+// active tab state. Secrets stay redacted from GET HTML for every role.
+func (s *Server) propertyDetailDataForTab(r *http.Request, p *Principal, id uuid.UUID, tab string) (*dashboardData, error) {
 	prop, err := s.getPropertyView(r.Context(), p.TenantID, id)
 	if err != nil {
 		return nil, err
@@ -855,9 +1052,10 @@ func (s *Server) propertyDetailData(r *http.Request, p *Principal, id uuid.UUID)
 	if prop == nil {
 		return nil, nil
 	}
-	// Copy before redacting so the stored view is never mutated. Agents
-	// never see credential fields. The Wi-Fi password is never echoed
-	// into GET HTML for any role: blank on submit preserves it.
+	// Compute access completeness before redacting credentials so Missing
+	// stays accurate for every role without leaking values.
+	hasAccess := propertyHasAccess(prop)
+
 	view := *prop
 	view.WifiPassword = ""
 	if p.Role != "owner" && p.Role != "manager" {
@@ -865,75 +1063,277 @@ func (s *Server) propertyDetailData(r *http.Request, p *Principal, id uuid.UUID)
 		view.WifiName = ""
 		view.AccessInstructions = ""
 	}
-	data := dashboardData{Title: view.Name, Principal: p, Property: &view,
-		Message: savedMessage(r.URL.Query().Get("saved")), Timezones: commonTimezones}
+	if tab == "" {
+		tab = "knowledge"
+	}
+	data := dashboardData{
+		Title:           view.Name,
+		Principal:       p,
+		Property:        &view,
+		PropertyTab:     tab,
+		Message:         savedMessage(r.URL.Query().Get("saved")),
+		Timezones:       commonTimezones,
+		SuggestedTopics: suggestedTopicNames,
+	}
+
+	var allLegacy []legacyKnowledgeView
 	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
-		data.KnowledgeItems = bundle.Items
-		var items []structFields
 		for _, it := range bundle.Items {
-			items = append(items, structFields{Fields: it.Fields})
-			if it.Source == "free_text" && it.FreeText != "" && data.FreeText == "" {
-				data.FreeText = it.FreeText
+			if it.Source == knowledge.SourceSection {
+				continue
 			}
-			if data.FreeText == "" && it.FreeText != "" {
-				data.FreeText = it.FreeText
+			if lv, ok := buildLegacyKnowledgeView(it); ok {
+				allLegacy = append(allLegacy, lv)
 			}
 		}
-		data.KnowledgeFields = knowledgeFieldsFromBundle(items)
 	}
+	var allSections []knowledge.Section
 	if s.usingSectionsService() {
 		if secs, err := s.sections.ListSections(r.Context(), p.TenantID, id); err == nil {
-			data.Sections = secs
+			allSections = secs
 		}
 	}
-	data.Missing = missingChecklist(&view, data.KnowledgeFields, data.Sections)
+
+	data.Missing = missingChecklist(id, hasAccess, allLegacy, allSections)
+	data.AllTopicsCount = len(allSections) + len(allLegacy)
+	if len(allSections) > 0 {
+		data.FirstSectionID = allSections[0].ID.String()
+		data.LastSectionID = allSections[len(allSections)-1].ID.String()
+	}
+
+	if tab == "knowledge" {
+		populateKnowledgeTab(&data, r, p, allSections, allLegacy)
+	} else {
+		data.Sections = allSections
+		data.LegacyKnowledge = allLegacy
+	}
 	return &data, nil
 }
 
-// missingChecklist names the setup steps still missing for a property.
-func missingChecklist(prop *propertyView, fields map[string]string, sections []knowledge.Section) []string {
-	var missing []string
-	hasAccess := false
-	if prop != nil {
-		hasAccess = strings.TrimSpace(prop.AccessInstructions) != "" &&
-			(strings.TrimSpace(prop.WifiPassword) != "" || strings.TrimSpace(prop.DoorCode) != "")
+func populateKnowledgeTab(data *dashboardData, r *http.Request, p *Principal, allSections []knowledge.Section, allLegacy []legacyKnowledgeView) {
+	q := r.URL.Query()
+	filter := normalizeTopicFilter(q.Get("filter"))
+	search := strings.TrimSpace(q.Get("q"))
+	data.TopicFilter = filter
+	data.TopicQuery = search
+	if data.Property != nil {
+		pid := data.Property.ID
+		data.TopicBackHref = knowledgeRedirectURL(pid, "", filter, search, "")
+		data.FilterAllHref = knowledgeRedirectURL(pid, "", "all", search, "")
+		data.FilterGuestsHref = knowledgeRedirectURL(pid, "", "guests", search, "")
+		data.FilterHostHref = knowledgeRedirectURL(pid, "", "host", search, "")
+		addQ := url.Values{}
+		addQ.Set("new", "1")
+		if filter != "all" {
+			addQ.Set("filter", filter)
+		}
+		data.AddTopicHref = "/properties/" + pid.String() + "?" + addQ.Encode()
 	}
+
+	filteredSections := make([]knowledge.Section, 0, len(allSections))
+	for _, sec := range allSections {
+		if matchesTopicFilter(sec.Visibility, sec.Title, sec.Body, filter, search) {
+			filteredSections = append(filteredSections, sec)
+		}
+	}
+	filteredLegacy := make([]legacyKnowledgeView, 0, len(allLegacy))
+	for _, lv := range allLegacy {
+		if matchesTopicFilter(lv.Visibility, lv.Title, lv.Body, filter, search) {
+			filteredLegacy = append(filteredLegacy, lv)
+		}
+	}
+	data.Sections = filteredSections
+	data.LegacyKnowledge = filteredLegacy
+
+	canEdit := p != nil && (p.Role == "owner" || p.Role == "manager")
+	draftTitle := strings.TrimSpace(q.Get("title"))
+	if canEdit && (parseBoolValue(q.Get("new")) || draftTitle != "") {
+		data.NewTopicMode = true
+		data.DraftTitle = draftTitle
+		data.HasSelectedPane = true
+		return
+	}
+	if legacyRaw := strings.TrimSpace(q.Get("legacy")); legacyRaw != "" {
+		if legacyID, err := uuid.Parse(legacyRaw); err == nil {
+			for i := range allLegacy {
+				if allLegacy[i].ID == legacyID {
+					sel := allLegacy[i]
+					data.SelectedLegacy = &sel
+					data.HasSelectedPane = true
+					return
+				}
+			}
+		}
+	}
+	if topicRaw := strings.TrimSpace(q.Get("topic")); topicRaw != "" {
+		if topicID, err := uuid.Parse(topicRaw); err == nil {
+			for i := range allSections {
+				if allSections[i].ID == topicID {
+					sel := allSections[i]
+					data.SelectedTopic = &sel
+					data.HasSelectedPane = true
+					return
+				}
+			}
+		}
+	}
+	// Default desktop selection when no query selection is active: phone
+	// stays list-first because HasSelectedPane remains false.
+	if len(filteredSections) > 0 {
+		sel := filteredSections[0]
+		data.SelectedTopic = &sel
+	} else if len(filteredLegacy) > 0 {
+		sel := filteredLegacy[0]
+		data.SelectedLegacy = &sel
+	} else if canEdit && len(allSections) == 0 && len(allLegacy) == 0 {
+		data.NewTopicMode = true
+	}
+}
+
+func normalizeTopicFilter(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "guests", "guest":
+		return "guests"
+	case "host":
+		return "host"
+	default:
+		return "all"
+	}
+}
+
+func matchesTopicFilter(visibility, title, body, filter, search string) bool {
+	isGuest := knowledge.GuestVisible(visibility)
+	switch filter {
+	case "guests":
+		if !isGuest {
+			return false
+		}
+	case "host":
+		if isGuest {
+			return false
+		}
+	}
+	if search != "" {
+		needle := strings.ToLower(search)
+		if !strings.Contains(strings.ToLower(title), needle) && !strings.Contains(strings.ToLower(body), needle) {
+			return false
+		}
+	}
+	return true
+}
+
+func buildLegacyKnowledgeView(it knowledge.StructuredKnowledge) (legacyKnowledgeView, bool) {
+	var parts []string
+	if ft := strings.TrimSpace(it.FreeText); ft != "" {
+		parts = append(parts, ft)
+	}
+	if fieldsText := formatLegacyFields(it.Fields); fieldsText != "" {
+		parts = append(parts, fieldsText)
+	}
+	body := strings.TrimSpace(strings.Join(parts, "\n\n"))
+	if body == "" {
+		return legacyKnowledgeView{}, false
+	}
+	title := strings.TrimSpace(it.Title)
+	sourceLabel := legacySourceLabel(it.Source)
+	if title == "" {
+		title = sourceLabel
+	}
+	vis := knowledge.VisibilityHost
+	if knowledge.GuestVisible(it.Visibility) {
+		vis = knowledge.VisibilityGuest
+	}
+	id := it.ID
+	if id == uuid.Nil {
+		id = uuid.NewSHA1(uuid.NameSpaceOID, []byte(it.Source+":"+title))
+	}
+	return legacyKnowledgeView{
+		ID:          id,
+		Title:       title,
+		Source:      it.Source,
+		SourceLabel: sourceLabel,
+		Visibility:  vis,
+		Body:        body,
+		UpdatedAt:   it.UpdatedAt,
+	}, true
+}
+
+func legacySourceLabel(source string) string {
+	switch source {
+	case knowledge.SourcePMSImport:
+		return "PMS import"
+	case knowledge.SourceForm:
+		return "Earlier form"
+	case knowledge.SourceFreeText:
+		return "Earlier notes"
+	default:
+		return humanizeLabel(source)
+	}
+}
+
+func formatLegacyFields(raw json.RawMessage) string {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	lines := make([]string, 0, len(keys))
+	for _, k := range keys {
+		val := strings.TrimSpace(knowledgeValueToString(m[k]))
+		if val == "" {
+			continue
+		}
+		lines = append(lines, humanizeLabel(k)+": "+val)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func propertyHasAccess(prop *propertyView) bool {
+	if prop == nil {
+		return false
+	}
+	if strings.TrimSpace(prop.AccessInstructions) == "" {
+		return false
+	}
+	return strings.TrimSpace(prop.WifiPassword) != "" ||
+		strings.TrimSpace(prop.DoorCode) != "" ||
+		prop.DoorCodeMode == knowledge.DoorCodeModePhoneLast4
+}
+
+// missingChecklist names setup gaps with direct links to fix each one.
+func missingChecklist(propID uuid.UUID, hasAccess bool, legacy []legacyKnowledgeView, sections []knowledge.Section) []missingItem {
+	base := "/properties/" + propID.String()
+	var missing []missingItem
 	if !hasAccess {
-		missing = append(missing, "Add access details: arrival instructions plus Wi-Fi or a door code.")
+		missing = append(missing, missingItem{Label: "Access", Href: base + "/access"})
 	}
-	if !mentionsParking(fields, sections) {
-		missing = append(missing, "Add parking instructions.")
+	hay := checklistHaystack(legacy, sections)
+	if !strings.Contains(hay, "park") {
+		missing = append(missing, missingItem{Label: "Parking", Href: base + "?new=1&title=" + url.QueryEscape("Parking")})
 	}
-	if !mentionsHouseRules(fields, sections) {
-		missing = append(missing, "Add house rules.")
+	if !strings.Contains(hay, "house rule") && !strings.Contains(hay, "rules") {
+		missing = append(missing, missingItem{Label: "House rules", Href: base + "?new=1&title=" + url.QueryEscape("House rules")})
 	}
-	if !mentionsCheckout(fields, sections) {
-		missing = append(missing, "Add check-out instructions.")
+	if !strings.Contains(hay, "check-out") && !strings.Contains(hay, "checkout") && !strings.Contains(hay, "check out") {
+		missing = append(missing, missingItem{Label: "Check-out", Href: base + "?new=1&title=" + url.QueryEscape("Check-out")})
 	}
 	return missing
 }
 
-func checklistHaystack(fields map[string]string, sections []knowledge.Section) string {
+func checklistHaystack(legacy []legacyKnowledgeView, sections []knowledge.Section) string {
 	var b strings.Builder
-	for k, v := range fields {
-		b.WriteString("\n" + k + "\n" + v)
+	for _, lv := range legacy {
+		b.WriteString("\n" + lv.Title + "\n" + lv.Body)
 	}
 	for _, sec := range sections {
 		b.WriteString("\n" + sec.Title + "\n" + sec.Body)
 	}
 	return strings.ToLower(b.String())
-}
-
-func mentionsParking(fields map[string]string, sections []knowledge.Section) bool {
-	return strings.Contains(checklistHaystack(fields, sections), "park")
-}
-
-func mentionsHouseRules(fields map[string]string, sections []knowledge.Section) bool {
-	hay := checklistHaystack(fields, sections)
-	return strings.Contains(hay, "house rule") || strings.Contains(hay, "rules")
-}
-
-func mentionsCheckout(fields map[string]string, sections []knowledge.Section) bool {
-	hay := checklistHaystack(fields, sections)
-	return strings.Contains(hay, "check-out") || strings.Contains(hay, "checkout") || strings.Contains(hay, "check out")
 }

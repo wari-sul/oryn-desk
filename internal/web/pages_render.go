@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/wari-sul/oryn-desk/internal/ai"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
@@ -36,22 +38,36 @@ type dashboardData struct {
 	FailedMessages   []workflow.MessageView
 	ActorNames       map[string]string
 
-	Properties      []propertyView
-	Property        *propertyView
-	KnowledgeFields map[string]string
-	KnowledgeItems  []knowledge.StructuredKnowledge
-	FreeText        string
+	Properties []propertyView
+	Property   *propertyView
 
-	// Properties UI: time zone picker, knowledge sections, import preview,
-	// one-time test booking link, test links per conversation, and the
-	// still-missing setup checklist.
-	Timezones     []string
-	Sections      []knowledge.Section
-	Missing       []string
-	ImportPreview *importPreview
-	ImportError   string
-	TestBooking   *testBookingResult
-	TestLinks     []workflow.TestLinkView
+	// Properties UI: tabbed detail page, knowledge topics, legacy entries,
+	// import preview, one-time test booking link, and missing checklist.
+	Timezones        []string
+	PropertyTab      string
+	Sections         []knowledge.Section
+	LegacyKnowledge  []legacyKnowledgeView
+	AllTopicsCount   int
+	TopicFilter      string
+	TopicQuery       string
+	TopicBackHref    string
+	FilterAllHref    string
+	FilterGuestsHref string
+	FilterHostHref   string
+	AddTopicHref     string
+	SelectedTopic    *knowledge.Section
+	SelectedLegacy   *legacyKnowledgeView
+	NewTopicMode     bool
+	DraftTitle       string
+	HasSelectedPane  bool
+	SuggestedTopics  []string
+	FirstSectionID   string
+	LastSectionID    string
+	Missing          []missingItem
+	ImportPreview    *importPreview
+	ImportError      string
+	TestBooking      *testBookingResult
+	TestLinks        []workflow.TestLinkView
 
 	// ActionTimezones maps action item IDs to their property time zone
 	// so item times render in the property zone, never bare UTC (#30).
@@ -90,11 +106,35 @@ type sandboxInputView struct {
 	PreCheckin    bool
 }
 
+// missingItem names one setup gap and links to the tab or topic form that fixes it.
+type missingItem struct {
+	Label string
+	Href  string
+}
+
+// legacyKnowledgeView renders an older form, free-text, or PMS import row read-only.
+type legacyKnowledgeView struct {
+	ID          uuid.UUID
+	Title       string
+	Source      string
+	SourceLabel string
+	Visibility  string
+	Body        string
+	UpdatedAt   time.Time
+}
+
+// importPreviewSection adds a short body snippet for the full-width import review list.
+type importPreviewSection struct {
+	Title        string
+	FirstLines   string
+	SuspectLines []string
+}
+
 // importPreview is one parsed markdown import awaiting the host's pick.
 type importPreview struct {
 	Filename string
 	Raw      string
-	Sections []knowledge.ParsedSection
+	Sections []importPreviewSection
 }
 
 // testBookingResult is the one-time private guest link for a test booking.
@@ -148,9 +188,6 @@ func (s *Server) prepareDashboardData(r *http.Request, data dashboardData, inclu
 				data.Memberships = ms
 			}
 		}
-	}
-	if data.KnowledgeFields == nil {
-		data.KnowledgeFields = map[string]string{}
 	}
 	if data.HostTone == "" {
 		data.HostTone = "warm_professional"

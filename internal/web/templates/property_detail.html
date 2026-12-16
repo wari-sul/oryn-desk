@@ -4,13 +4,45 @@
 <div class="page-header-outer d-print-none">
   <div class="container-xl">
     <div class="page-header">
-      <div class="row align-items-center">
+      <div class="row align-items-start g-2">
         <div class="col">
-          <a href="/properties" class="d-inline-flex align-items-center gap-1 small mb-1"><i class="ti ti-arrow-left" aria-hidden="true"></i>Back to properties</a>
-          <h2 class="page-title">{{.Name}}</h2>
-          <div class="text-secondary">{{.Address}}{{if .Timezone}} · {{.Timezone}}{{end}} {{if .AutopilotEnabled}}<span class="badge bg-success-lt ms-1">Autopilot on</span>{{else}}<span class="badge bg-secondary-lt ms-1">Autopilot off</span>{{end}}{{if not .AIRepliesEnabled}} <span class="badge bg-warning-lt ms-1">AI replies off</span>{{end}}</div>
+          <a href="/properties" class="d-inline-flex align-items-center gap-1 small text-secondary mb-1" data-guard-unsaved="true"><i class="ti ti-arrow-left" aria-hidden="true"></i>Properties</a>
+          <h2 class="page-title mb-0">{{.Name}}</h2>
+          <div class="text-secondary mt-1">{{.Address}}{{if and .Address .Timezone}} · {{end}}{{.Timezone}}{{if .ArchivedAt}} <span class="badge bg-warning-lt ms-1">Archived</span>{{end}}</div>
         </div>
+        {{if $.Missing}}
+        <div class="col-12 col-md-auto">
+          <div class="prop-missing small py-1">
+            <span class="text-warning-emphasis fw-medium me-1">Missing:</span>
+            {{- range $i, $m := $.Missing -}}
+              {{- if $i}}, {{end -}}
+              {{- if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager") -}}
+                <a href="{{$m.Href}}" class="link-warning fw-medium" data-guard-unsaved="true">{{$m.Label}}</a>
+              {{- else -}}
+                <span class="text-secondary">{{$m.Label}}</span>
+              {{- end -}}
+            {{- end -}}
+          </div>
+        </div>
+        {{end}}
       </div>
+      <ul class="nav nav-tabs prop-tabs mt-3" role="navigation" aria-label="Property sections">
+        <li class="nav-item">
+          <a class="nav-link{{if or (eq $.PropertyTab "knowledge") (eq $.PropertyTab "import")}} active{{end}}" href="/properties/{{.ID}}"{{if or (eq $.PropertyTab "knowledge") (eq $.PropertyTab "import")}} aria-current="page"{{end}} data-guard-unsaved="true">Knowledge</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link{{if eq $.PropertyTab "access"}} active{{end}}" href="/properties/{{.ID}}/access"{{if eq $.PropertyTab "access"}} aria-current="page"{{end}} data-guard-unsaved="true">Access</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link{{if eq $.PropertyTab "replies"}} active{{end}}" href="/properties/{{.ID}}/replies"{{if eq $.PropertyTab "replies"}} aria-current="page"{{end}} data-guard-unsaved="true">Replies</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link{{if eq $.PropertyTab "simulate"}} active{{end}}" href="/properties/{{.ID}}/simulate"{{if eq $.PropertyTab "simulate"}} aria-current="page"{{end}} data-guard-unsaved="true">Simulate</a>
+        </li>
+        <li class="nav-item">
+          <a class="nav-link{{if eq $.PropertyTab "details"}} active{{end}}" href="/properties/{{.ID}}/details"{{if eq $.PropertyTab "details"}} aria-current="page"{{end}} data-guard-unsaved="true">Details</a>
+        </li>
+      </ul>
     </div>
   </div>
 </div>
@@ -20,78 +52,370 @@
 {{if $.Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{$.Error}}</div></div></div>{{end}}
 {{if $.Message}}<div class="alert alert-success" role="alert">{{$.Message}}</div>{{end}}
 
-<nav class="card card-body py-2 mb-3 d-print-none" aria-label="Property sections">
-  <div class="d-flex gap-2 flex-wrap">
-    <a class="btn btn-sm btn-ghost" href="#basics">Basics</a>
-    <a class="btn btn-sm btn-ghost" href="#access">Access</a>
-    <a class="btn btn-sm btn-ghost" href="#knowledge">Knowledge</a>
-    <a class="btn btn-sm btn-ghost" href="#reply">Reply settings</a>
-    <a class="btn btn-sm btn-ghost" href="#test">Test</a>
+{{if eq $.PropertyTab "knowledge"}}
+  {{$canEdit := or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
+  <div class="prop-kb-toolbar">
+    <div class="prop-kb-filters">
+      <form method="get" action="/properties/{{$.Property.ID}}" class="m-0 d-flex gap-2 align-items-center flex-wrap">
+        {{if ne $.TopicFilter "all"}}<input type="hidden" name="filter" value="{{$.TopicFilter}}">{{end}}
+        <label class="visually-hidden" for="topic-search">Search topics</label>
+        <input class="form-control form-control-sm prop-kb-search" id="topic-search" type="search" name="q" value="{{$.TopicQuery}}" placeholder="Search topics" autocomplete="off">
+      </form>
+      <div class="btn-group btn-group-sm" role="group" aria-label="Filter topics by visibility">
+        <a class="btn {{if eq $.TopicFilter "all"}}btn-primary{{else}}btn-outline-secondary{{end}}" href="{{$.FilterAllHref}}" data-guard-unsaved="true">All</a>
+        <a class="btn {{if eq $.TopicFilter "guests"}}btn-primary{{else}}btn-outline-secondary{{end}}" href="{{$.FilterGuestsHref}}" data-guard-unsaved="true">Guests</a>
+        <a class="btn {{if eq $.TopicFilter "host"}}btn-primary{{else}}btn-outline-secondary{{end}}" href="{{$.FilterHostHref}}" data-guard-unsaved="true">Host only</a>
+      </div>
+    </div>
+    {{if $canEdit}}
+    <div class="prop-kb-actions">
+      {{if $.Property.IntegrationID}}
+      <form method="post" action="/properties/{{$.Property.ID}}/knowledge/import" class="m-0">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button class="btn btn-sm btn-outline-secondary" type="submit" data-guard-unsaved="true">Import from PMS</button>
+      </form>
+      {{end}}
+      <a class="btn btn-sm btn-outline-primary" href="/properties/{{$.Property.ID}}/import" data-guard-unsaved="true">Import file</a>
+      <a class="btn btn-sm btn-primary" href="{{$.AddTopicHref}}" data-guard-unsaved="true">+ Add topic</a>
+    </div>
+    {{end}}
   </div>
-</nav>
 
-{{if $.Missing}}
-<div class="card mb-3 border-warning">
-  <div class="card-header"><h3 class="card-title mb-0">Still missing</h3></div>
-  <div class="card-body">
-    <ul class="mb-0 ps-3">
-      {{range $.Missing}}<li>{{.}}</li>{{end}}
-    </ul>
-  </div>
-</div>
-{{end}}
-
-<div class="row row-deck row-cards">
-  <div class="col-lg-6" id="basics">
-    <div class="card">
-      <div class="card-header"><h3 class="card-title mb-0">Basics</h3></div>
-      <div class="card-body">
-        {{with $.Property}}
-        {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
-        <form method="post" action="/properties/{{.ID}}/basics">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <div class="mb-3"><label class="form-label" for="basics-name">Name</label><input class="form-control" id="basics-name" name="name" value="{{.Name}}" required maxlength="200"></div>
-          <div class="mb-3"><label class="form-label" for="basics-address">Address</label><input class="form-control" id="basics-address" name="address" value="{{.Address}}" maxlength="500" autocomplete="off"></div>
-          <div class="mb-3"><label class="form-label" for="basics-tz">Time zone</label><input class="form-control" id="basics-tz" name="timezone" value="{{.Timezone}}" list="tz-list" autocomplete="off"><datalist id="tz-list">{{range $.Timezones}}<option value="{{.}}"></option>{{end}}</datalist></div>
-          <div class="row">
-            <div class="col-md-6 mb-3"><label class="form-label" for="basics-checkin">Check-in time</label><input class="form-control" id="basics-checkin" name="check_in_time" value="{{.CheckInTime}}" placeholder="15:00"></div>
-            <div class="col-md-6 mb-3"><label class="form-label" for="basics-checkout">Check-out time</label><input class="form-control" id="basics-checkout" name="check_out_time" value="{{.CheckOutTime}}" placeholder="11:00"></div>
-          </div>
-          <div class="mb-3"><label class="form-label" for="basics-window">Pre-check-in window (hours)</label><input class="form-control" id="basics-window" name="pre_checkin_window_hours" type="number" min="0" max="720" value="{{.PreCheckinWindowHours}}"></div>
-          <button class="btn btn-primary" type="submit">Save basics</button>
-        </form>
-        {{else}}
-        <div class="datagrid">
-          <div class="datagrid-item"><div class="datagrid-title">Address</div><div class="datagrid-content">{{.Address}}</div></div>
-          <div class="datagrid-item"><div class="datagrid-title">Time zone</div><div class="datagrid-content">{{.Timezone}}</div></div>
-          <div class="datagrid-item"><div class="datagrid-title">Check-in</div><div class="datagrid-content">{{.CheckInTime}}</div></div>
-          <div class="datagrid-item"><div class="datagrid-title">Check-out</div><div class="datagrid-content">{{.CheckOutTime}}</div></div>
+  <div class="prop-kb-split{{if $.HasSelectedPane}} has-editor{{end}}" id="knowledge-workspace">
+    <div class="prop-kb-list-col">
+      <div class="card">
+        {{if and $canEdit $.Sections}}
+        <div class="card-header py-2">
+          <form id="bulk-vis-form" method="post" action="/properties/{{$.Property.ID}}/sections/bulk-visibility" class="d-flex align-items-center gap-2 flex-wrap w-100 m-0">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="filter" value="{{$.TopicFilter}}">
+            <input type="hidden" name="q" value="{{$.TopicQuery}}">
+            <input type="hidden" name="selected_topic" value="{{if $.SelectedTopic}}{{$.SelectedTopic.ID}}{{end}}">
+            <label class="form-check m-0 d-inline-flex align-items-center gap-1">
+              <input class="form-check-input" type="checkbox" id="bulk-select-all" aria-label="Select all topics">
+              <span class="small text-secondary" id="bulk-count">Select</span>
+            </label>
+            <div class="ms-auto d-flex gap-1 flex-wrap">
+              <button class="btn btn-sm btn-outline-success" type="submit" name="visibility" value="guest" data-bulk-btn data-guard-unsaved="true">Guests can see</button>
+              <button class="btn btn-sm btn-outline-secondary" type="submit" name="visibility" value="host" data-bulk-btn data-guard-unsaved="true">Host only</button>
+            </div>
+          </form>
         </div>
         {{end}}
+        <div class="list-group list-group-flush" id="topic-list">
+          {{range $.Sections}}
+          {{$selected := and $.SelectedTopic (eq $.SelectedTopic.ID .ID)}}
+          <div class="list-group-item prop-topic-row{{if $selected}} active{{end}}" data-topic-row data-title="{{.Title}}" data-body="{{.Body}}">
+            {{if $canEdit}}
+            <input class="form-check-input m-0 flex-shrink-0 prop-topic-check" type="checkbox" name="section_ids" value="{{.ID}}" form="bulk-vis-form" aria-label="Select {{.Title}}">
+            {{end}}
+            <a class="prop-topic-link" href="/properties/{{$.Property.ID}}?topic={{.ID}}&filter={{$.TopicFilter}}&q={{$.TopicQuery}}" data-guard-unsaved="true">
+              <span class="prop-topic-title">{{.Title}}</span>
+            </a>
+            {{if $canEdit}}
+            <form method="post" action="/properties/{{$.Property.ID}}/sections/{{.ID}}/visibility" class="m-0 flex-shrink-0">
+              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+              <input type="hidden" name="filter" value="{{$.TopicFilter}}">
+              <input type="hidden" name="q" value="{{$.TopicQuery}}">
+              <input type="hidden" name="selected_topic" value="{{if $.SelectedTopic}}{{$.SelectedTopic.ID}}{{end}}">
+              {{if eq .Visibility "guest"}}
+              <button class="btn btn-sm prop-vis-btn bg-success-lt text-success" type="submit" name="visibility" value="host" title="Click to make host only" data-guard-unsaved="true">Guests</button>
+              {{else}}
+              <button class="btn btn-sm prop-vis-btn bg-secondary-lt text-secondary" type="submit" name="visibility" value="guest" title="Click to allow guests to see" data-guard-unsaved="true">Host only</button>
+              {{end}}
+            </form>
+            {{if $selected}}
+            <form method="post" action="/properties/{{$.Property.ID}}/sections/move" class="prop-reorder-bar m-0 flex-shrink-0">
+              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+              <input type="hidden" name="section_id" value="{{.ID}}">
+              <input type="hidden" name="filter" value="{{$.TopicFilter}}">
+              <input type="hidden" name="q" value="{{$.TopicQuery}}">
+              <button class="btn btn-sm btn-ghost-secondary prop-move-btn" type="submit" name="direction" value="up" aria-label="Move {{.Title}} up"{{if eq (.ID.String) $.FirstSectionID}} disabled{{end}} data-guard-unsaved="true"><i class="ti ti-chevron-up" aria-hidden="true"></i></button>
+              <button class="btn btn-sm btn-ghost-secondary prop-move-btn" type="submit" name="direction" value="down" aria-label="Move {{.Title}} down"{{if eq (.ID.String) $.LastSectionID}} disabled{{end}} data-guard-unsaved="true"><i class="ti ti-chevron-down" aria-hidden="true"></i></button>
+            </form>
+            {{end}}
+            {{else}}
+            {{if eq .Visibility "guest"}}<span class="badge bg-success-lt flex-shrink-0">Guests</span>{{else}}<span class="badge bg-secondary-lt flex-shrink-0">Host only</span>{{end}}
+            {{end}}
+          </div>
+          {{end}}
+
+          {{if $.LegacyKnowledge}}
+          <div class="prop-legacy-divider">Earlier entries (read-only)</div>
+          {{range $.LegacyKnowledge}}
+          {{$selLegacy := and $.SelectedLegacy (eq $.SelectedLegacy.ID .ID)}}
+          <a class="list-group-item list-group-item-action prop-topic-row{{if $selLegacy}} active{{end}}" href="/properties/{{$.Property.ID}}?legacy={{.ID}}&filter={{$.TopicFilter}}&q={{$.TopicQuery}}" data-guard-unsaved="true" data-topic-row data-title="{{.Title}}" data-body="{{.Body}}">
+            <span class="prop-topic-link">
+              <span class="prop-topic-title">{{.Title}}</span>
+              <span class="text-secondary small">Read-only · {{.SourceLabel}}</span>
+            </span>
+            {{if eq .Visibility "guest"}}<span class="badge bg-success-lt flex-shrink-0">Guests</span>{{else}}<span class="badge bg-secondary-lt flex-shrink-0">Host only</span>{{end}}
+          </a>
+          {{end}}
+          {{end}}
+
+          {{if and (eq (len $.Sections) 0) (eq (len $.LegacyKnowledge) 0)}}
+          <div class="p-3">
+            {{if gt $.AllTopicsCount 0}}
+            <p class="text-secondary mb-2">No topics match this filter.</p>
+            <a class="btn btn-sm btn-outline-secondary" href="/properties/{{$.Property.ID}}">Show all topics</a>
+            {{else}}
+            <p class="text-secondary mb-2">No topics yet. Choose a suggested topic or import a file.</p>
+            {{if $canEdit}}
+            <div class="d-flex flex-wrap gap-2">
+              {{range $.SuggestedTopics}}
+              <a class="btn btn-sm btn-outline-secondary" href="/properties/{{$.Property.ID}}?new=1&title={{.}}">{{.}}</a>
+              {{end}}
+              <a class="btn btn-sm btn-outline-primary" href="/properties/{{$.Property.ID}}/import">Import file</a>
+            </div>
+            {{end}}
+            {{end}}
+          </div>
+          {{end}}
+          <div id="topic-search-empty" class="p-3 text-secondary small d-none">No matching topics.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="prop-kb-editor-col">
+      <a href="{{$.TopicBackHref}}" class="btn btn-sm btn-ghost-secondary mb-2 prop-kb-back" data-guard-unsaved="true"><i class="ti ti-arrow-left me-1" aria-hidden="true"></i>Back to topics</a>
+
+      {{if and $.NewTopicMode $canEdit}}
+      <div class="card">
+        <div class="card-header"><h3 class="card-title mb-0">Add topic</h3></div>
+        <div class="card-body">
+          {{if eq $.DraftTitle ""}}
+          <div class="mb-3">
+            <div class="form-label small text-secondary">Suggested topics</div>
+            <div class="d-flex flex-wrap gap-1">
+              {{range $.SuggestedTopics}}
+              <button type="button" class="btn btn-sm btn-outline-secondary" data-suggest-title="{{.}}">{{.}}</button>
+              {{end}}
+              <a class="btn btn-sm btn-outline-primary" href="/properties/{{$.Property.ID}}/import" data-guard-unsaved="true">Import file</a>
+            </div>
+          </div>
+          {{end}}
+          <form id="topic-editor-form" method="post" action="/properties/{{$.Property.ID}}/sections">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <div class="mb-3">
+              <label class="form-label" for="topic-title">Title</label>
+              <input class="form-control" id="topic-title" name="title" value="{{$.DraftTitle}}" required maxlength="200" placeholder="House rules">
+            </div>
+            <div class="mb-3">
+              <div class="form-label">Who can see it</div>
+              <div class="d-flex gap-3 flex-wrap">
+                <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="radio" name="visibility" value="guest"><span class="form-check-label">Guests</span></label>
+                <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="radio" name="visibility" value="host" checked><span class="form-check-label">Host only</span></label>
+              </div>
+              <div class="form-hint">Host-only topics are visible to your team and kept out of guest replies.</div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="topic-body">Details</label>
+              <textarea class="form-control knowledge-input prop-topic-textarea" id="topic-body" name="body" rows="12" required placeholder="Write what guests or your team need to know. Line breaks are kept."></textarea>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <button class="btn btn-primary" type="submit">Save</button>
+              <span id="unsaved-indicator" class="text-warning small d-none">Unsaved changes</span>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      {{else if $.SelectedTopic}}
+      {{with $.SelectedTopic}}
+      <div class="card">
+        {{if $canEdit}}
+        <div class="card-body">
+          <form id="topic-editor-form" method="post" action="/properties/{{$.Property.ID}}/sections/{{.ID}}">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="filter" value="{{$.TopicFilter}}">
+            <input type="hidden" name="q" value="{{$.TopicQuery}}">
+            <div class="mb-3">
+              <label class="form-label" for="topic-title">Title</label>
+              <input class="form-control" id="topic-title" name="title" value="{{.Title}}" required maxlength="200">
+            </div>
+            <div class="mb-3">
+              <div class="form-label">Who can see it</div>
+              <div class="d-flex gap-3 flex-wrap">
+                <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="radio" name="visibility" value="guest"{{if eq .Visibility "guest"}} checked{{end}}><span class="form-check-label">Guests</span></label>
+                <label class="form-check form-check-inline mb-0"><input class="form-check-input" type="radio" name="visibility" value="host"{{if ne .Visibility "guest"}} checked{{end}}><span class="form-check-label">Host only</span></label>
+              </div>
+            </div>
+            <div class="mb-3">
+              <label class="form-label" for="topic-body">Details</label>
+              <textarea class="form-control knowledge-input prop-topic-textarea" id="topic-body" name="body" rows="12" required>{{.Body}}</textarea>
+            </div>
+            <div class="d-flex align-items-center gap-2 flex-wrap">
+              <button class="btn btn-primary" type="submit">Save</button>
+              <span id="unsaved-indicator" class="text-warning small d-none">Unsaved changes</span>
+              <button class="btn btn-outline-danger ms-auto" type="submit" form="delete-topic-form">Delete</button>
+            </div>
+          </form>
+          <form id="delete-topic-form" method="post" action="/properties/{{$.Property.ID}}/sections/{{.ID}}/delete" data-confirm="Delete this topic? This cannot be undone." class="d-none">
+            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+            <input type="hidden" name="filter" value="{{$.TopicFilter}}">
+            <input type="hidden" name="q" value="{{$.TopicQuery}}">
+          </form>
+        </div>
+        {{else}}
+        <div class="card-header">
+          <h3 class="card-title mb-0">{{.Title}}</h3>
+          <div class="ms-auto">
+            {{if eq .Visibility "guest"}}<span class="badge bg-success-lt">Guests</span>{{else}}<span class="badge bg-secondary-lt">Host only</span>{{end}}
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="knowledge-body">{{.Body}}</div>
+        </div>
         {{end}}
       </div>
+      {{end}}
+
+      {{else if $.SelectedLegacy}}
+      {{with $.SelectedLegacy}}
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title mb-0">{{.Title}}</h3>
+          <div class="ms-auto d-flex gap-1 flex-wrap">
+            <span class="badge bg-secondary-lt">Read-only · {{.SourceLabel}}</span>
+            {{if eq .Visibility "guest"}}<span class="badge bg-success-lt">Guests</span>{{else}}<span class="badge bg-secondary-lt">Host only</span>{{end}}
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="alert alert-secondary py-2 mb-3" role="note">Read-only entry from an earlier setup. The AI still reads this when answering guests.</div>
+          <div class="knowledge-body">{{.Body}}</div>
+        </div>
+      </div>
+      {{end}}
+
+      {{else}}
+      <div class="card">
+        <div class="card-body">
+          <div class="empty py-4">
+            <p class="empty-title">Select a topic</p>
+            <p class="empty-subtitle text-secondary">Pick a topic from the list, or add a new one.</p>
+            {{if $canEdit}}
+            <div class="empty-action d-flex flex-wrap gap-2 justify-content-center">
+              <a class="btn btn-primary" href="/properties/{{$.Property.ID}}?new=1">+ Add topic</a>
+              <a class="btn btn-outline-primary" href="/properties/{{$.Property.ID}}/import">Import file</a>
+            </div>
+            {{end}}
+          </div>
+        </div>
+      </div>
+      {{end}}
     </div>
   </div>
 
-  <div class="col-lg-6" id="access">
+{{else if eq $.PropertyTab "import"}}
+  <div class="mb-3">
+    <a href="/properties/{{$.Property.ID}}" class="d-inline-flex align-items-center gap-1 small text-secondary"><i class="ti ti-arrow-left" aria-hidden="true"></i>Back to Knowledge</a>
+  </div>
+  {{if $.ImportError}}<div class="alert alert-warning" role="alert">{{$.ImportError}}</div>{{end}}
+  {{if $.ImportPreview}}
+  {{with $.ImportPreview}}
+  <div class="d-flex align-items-center gap-2 flex-wrap mb-3">
+    <h3 class="mb-0">Review {{len .Sections}} {{if eq (len .Sections) 1}}topic{{else}}topics{{end}}{{if .Filename}} from {{.Filename}}{{end}}</h3>
+    <a href="/properties/{{$.Property.ID}}/import" class="btn btn-sm btn-outline-secondary ms-auto">Start over</a>
+  </div>
+  <p class="text-secondary">Choose which topics to import. All imported topics start as Host only unless you tick Guests can see.</p>
+  <form id="import-review-form" method="post" action="/properties/{{$.Property.ID}}/knowledge/import/save">
+    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+    <textarea name="markdown" class="d-none" aria-hidden="true">{{.Raw}}</textarea>
+    <div class="list-group mb-3">
+      {{range $i, $sec := .Sections}}
+      <div class="list-group-item py-3{{if $sec.SuspectLines}} list-group-item-warning{{end}}">
+        <div class="row g-2 align-items-start">
+          <div class="col-12 col-md">
+            <label class="form-check mb-1">
+              <input class="form-check-input" type="checkbox" name="include" value="{{$i}}" checked data-import-include>
+              <span class="form-check-label fw-bold">{{$sec.Title}}</span>
+            </label>
+            <div class="knowledge-body text-secondary small ps-4">{{$sec.FirstLines}}</div>
+            {{if $sec.SuspectLines}}
+            <div class="alert alert-warning py-2 px-3 mt-2 mb-0" role="note">
+              <strong>Put this in Access instead.</strong> This looks like a password or door code:
+              <ul class="mb-0 ps-3 mt-1">{{range $sec.SuspectLines}}<li><code>{{.}}</code></li>{{end}}</ul>
+            </div>
+            {{end}}
+          </div>
+          <div class="col-12 col-md-auto">
+            <label class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" name="guest_{{$i}}" value="1">
+              <span class="form-check-label">Guests can see</span>
+            </label>
+          </div>
+        </div>
+      </div>
+      {{else}}
+      <div class="list-group-item text-secondary">No topics found in that document.</div>
+      {{end}}
+    </div>
+    {{if .Sections}}
+    <button id="import-submit-btn" class="btn btn-primary" type="submit">Import {{len .Sections}} {{if eq (len .Sections) 1}}topic{{else}}topics{{end}}</button>
+    {{end}}
+  </form>
+  {{end}}
+  {{else}}
+  <div class="prop-single-col">
+    <h3 class="mb-2">Import topics from Markdown</h3>
+    <p class="text-secondary">Choose a <code>.md</code> file or paste Markdown (200 KB limit). Each <code>## heading</code> becomes one topic.</p>
+    <form method="post" action="/properties/{{$.Property.ID}}/knowledge/import/preview" enctype="multipart/form-data">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <div class="mb-3">
+        <label class="form-label" for="md-file">Choose a .md file</label>
+        <input class="form-control" type="file" id="md-file" name="md_file" accept=".md,.markdown,text/markdown">
+      </div>
+      <div class="mb-3">
+        <label class="form-label" for="md-paste">Or paste Markdown</label>
+        <textarea class="form-control knowledge-input" id="md-paste" name="markdown" rows="10" placeholder="## House rules&#10;No smoking inside."></textarea>
+      </div>
+      <button class="btn btn-primary" type="submit">Preview topics</button>
+    </form>
+  </div>
+  {{end}}
+
+{{else if eq $.PropertyTab "access"}}
+  <div class="prop-single-col">
     <div class="card">
-      <div class="card-header"><h3 class="card-title mb-0">Access and check-in window</h3></div>
+      <div class="card-header"><h3 class="card-title mb-0">Access</h3></div>
       <div class="card-body">
-        <p class="text-secondary small">Door codes and Wi-Fi credentials are released only to confirmed guests inside the pre-check-in window.</p>
+        <p class="text-secondary">Only confirmed guests inside the pre-check-in window get these.</p>
         {{with $.Principal}}{{if or (eq .Role "owner") (eq .Role "manager")}}
         <form method="post" action="/properties/{{$.Property.ID}}/access">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           {{with $.Property}}
-          <div class="mb-3"><label class="form-label" for="wifi_name">Wi-Fi name</label><input class="form-control" id="wifi_name" name="wifi_name" value="{{.WifiName}}" autocomplete="off"></div>
-          <div class="mb-3"><label class="form-label" for="wifi_password">Wi-Fi password</label><input class="form-control" id="wifi_password" name="wifi_password" type="password" autocomplete="off" placeholder="Leave blank to keep current password"><div class="form-hint">Leave blank to keep the current password.</div></div>
+          <div class="mb-3">
+            <label class="form-label" for="wifi_name">Wi-Fi name</label>
+            <input class="form-control" id="wifi_name" name="wifi_name" value="{{.WifiName}}" autocomplete="off">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="wifi_password">Wi-Fi password</label>
+            <div class="input-group">
+              <input class="form-control" id="wifi_password" name="wifi_password" type="password" autocomplete="off" placeholder="Leave blank to keep current password">
+              <button class="btn btn-outline-secondary" type="button" data-toggle-password="#wifi_password" aria-label="Show password">Show</button>
+            </div>
+            <div class="form-hint">Leave blank to keep the current password.</div>
+          </div>
           <div class="mb-3">
             <div class="form-label">Door code mode</div>
-            <label class="form-check"><input class="form-check-input" type="radio" name="door_code_mode" value="fixed"{{if eq .DoorCodeMode "fixed"}} checked{{end}}><span class="form-check-label">One fixed code <span class="text-secondary">, guests get the code below</span></span></label>
-            <label class="form-check"><input class="form-check-input" type="radio" name="door_code_mode" value="phone_last4"{{if eq .DoorCodeMode "phone_last4"}} checked{{end}}><span class="form-check-label">Last 4 digits of the guest phone <span class="text-secondary">, no stored code is shared</span></span></label>
-            <label class="form-check"><input class="form-check-input" type="radio" name="door_code_mode" value="none"{{if eq .DoorCodeMode "none"}} checked{{end}}><span class="form-check-label">No door code <span class="text-secondary">, for example key handover</span></span></label>
+            <label class="form-check"><input class="form-check-input" type="radio" name="door_code_mode" value="fixed"{{if eq .DoorCodeMode "fixed"}} checked{{end}}><span class="form-check-label">Fixed code</span></label>
+            <label class="form-check"><input class="form-check-input" type="radio" name="door_code_mode" value="phone_last4"{{if eq .DoorCodeMode "phone_last4"}} checked{{end}}><span class="form-check-label">Last 4 digits of guest phone</span></label>
+            <label class="form-check"><input class="form-check-input" type="radio" name="door_code_mode" value="none"{{if eq .DoorCodeMode "none"}} checked{{end}}><span class="form-check-label">No door code</span></label>
           </div>
-          <div class="mb-3"><label class="form-label" for="door_code">Door code</label><input class="form-control" id="door_code" name="door_code" autocomplete="off" value="{{.DoorCode}}"><div class="form-hint">Only used with the fixed-code mode.</div></div>
-          <div class="mb-3"><label class="form-label" for="access_instructions">Arrival instructions</label><textarea class="form-control" id="access_instructions" name="access_instructions" rows="3">{{.AccessInstructions}}</textarea></div>
+          <div class="mb-3">
+            <label class="form-label" for="door_code">Door code</label>
+            <input class="form-control" id="door_code" name="door_code" autocomplete="off" value="{{.DoorCode}}">
+            <div class="form-hint">Used only when Fixed code is selected.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="access_instructions">Arrival instructions</label>
+            <textarea class="form-control knowledge-input" id="access_instructions" name="access_instructions" rows="4">{{.AccessInstructions}}</textarea>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="pre_checkin_window_hours">Pre-check-in window (hours)</label>
+            <input class="form-control" id="pre_checkin_window_hours" name="pre_checkin_window_hours" type="number" min="0" max="720" value="{{.PreCheckinWindowHours}}">
+          </div>
           {{end}}
           <button class="btn btn-primary" type="submit">Save access settings</button>
         </form>
@@ -110,160 +434,174 @@
     </div>
   </div>
 
-  <div class="col-lg-6" id="knowledge">
+{{else if eq $.PropertyTab "replies"}}
+  <div class="prop-single-col">
     <div class="card">
-      <div class="card-header"><h3 class="card-title mb-0">Knowledge sections</h3></div>
+      <div class="card-header"><h3 class="card-title mb-0">Replies</h3></div>
       <div class="card-body">
-        {{range $.Sections}}
-        <div class="knowledge-section mb-3" id="section-{{.ID}}">
-          <div class="d-flex align-items-center gap-2 flex-wrap">
-            <strong>{{.Title}}</strong>
-            {{if eq .Visibility "guest"}}<span class="badge bg-success-lt">Guests can see</span>{{else}}<span class="badge bg-secondary-lt">Host only</span>{{end}}
-          </div>
-          <div class="knowledge-body text-secondary small mt-1">{{.Body}}</div>
-          {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
-          <details class="mt-2">
-            <summary class="small">Edit</summary>
-            <form method="post" action="/properties/{{$.Property.ID}}/sections/{{.ID}}" class="mt-2">
-              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-              <div class="mb-2"><label class="form-label" for="sec-title-{{.ID}}">Title</label><input class="form-control" id="sec-title-{{.ID}}" name="title" value="{{.Title}}" maxlength="200" required></div>
-              <div class="mb-2"><label class="form-label" for="sec-body-{{.ID}}">Body</label><textarea class="form-control knowledge-input" id="sec-body-{{.ID}}" name="body" rows="4" required>{{.Body}}</textarea></div>
-              <div class="mb-2"><label class="form-label" for="sec-vis-{{.ID}}">Visibility</label><select class="form-select" id="sec-vis-{{.ID}}" name="visibility"><option value="host"{{if eq .Visibility "host"}} selected{{end}}>Host only</option><option value="guest"{{if eq .Visibility "guest"}} selected{{end}}>Guests can see</option></select></div>
-              <div class="d-flex gap-2 flex-wrap">
-                <button class="btn btn-sm btn-primary" type="submit">Save section</button>
-            </form>
-            <form method="post" action="/properties/{{$.Property.ID}}/sections/{{.ID}}/delete" data-confirm="Delete this section? This cannot be undone." class="m-0">
-              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-              <button class="btn btn-sm btn-outline-danger" type="submit">Delete</button>
-            </form>
-            <form method="post" action="/properties/{{$.Property.ID}}/sections/move" class="m-0 d-flex gap-1">
-              <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-              <input type="hidden" name="section_id" value="{{.ID}}">
-              <button class="btn btn-sm btn-ghost" type="submit" name="direction" value="up" aria-label="Move {{.Title}} up"><i class="ti ti-arrow-up" aria-hidden="true"></i></button>
-              <button class="btn btn-sm btn-ghost" type="submit" name="direction" value="down" aria-label="Move {{.Title}} down"><i class="ti ti-arrow-down" aria-hidden="true"></i></button>
-            </form>
-              </div>
-          </details>
-          {{end}}
-        </div>
-        {{else}}
-        <p class="text-secondary">No sections yet. Add the first one below, or import a markdown file.</p>
-        {{end}}
-        {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
-        <hr>
-        <h4 class="subheader">Add a section</h4>
-        <form method="post" action="/properties/{{$.Property.ID}}/sections">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <div class="mb-2"><label class="form-label" for="sec-new-title">Title</label><input class="form-control" id="sec-new-title" name="title" maxlength="200" required placeholder="House rules"></div>
-          <div class="mb-2"><label class="form-label" for="sec-new-body">Body</label><textarea class="form-control knowledge-input" id="sec-new-body" name="body" rows="4" required placeholder="One rule per line. Line breaks are kept."></textarea></div>
-          <div class="mb-2"><label class="form-label" for="sec-new-vis">Visibility</label><select class="form-select" id="sec-new-vis" name="visibility"><option value="host" selected>Host only</option><option value="guest">Guests can see</option></select><div class="form-hint">New sections stay host-only until you mark them guests-can-see.</div></div>
-          <button class="btn btn-primary" type="submit">Add section</button>
-        </form>
-        {{end}}
-      </div>
-    </div>
-  </div>
-
-  <div class="col-lg-6">
-    <div class="card mb-3">
-      <div class="card-header"><h3 class="card-title mb-0">Import markdown</h3></div>
-      <div class="card-body">
-        {{if $.ImportError}}<div class="alert alert-warning" role="alert">{{$.ImportError}}</div>{{end}}
-        {{if $.ImportPreview}}
-        {{with $.ImportPreview}}
-        <p class="text-secondary">Preview{{if .Filename}} of {{.Filename}}{{end}}: tick the sections to import. Nothing is saved until you confirm.</p>
-        <form method="post" action="/properties/{{$.Property.ID}}/knowledge/import/save">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <textarea name="markdown" class="d-none" aria-hidden="true">{{.Raw}}</textarea>
-          {{range $i, $sec := .Sections}}
-          <div class="card mb-2">
-            <div class="card-body py-2">
-              <label class="form-check"><input class="form-check-input" type="checkbox" name="include" value="{{$i}}" checked><span class="form-check-label fw-bold">{{$sec.Title}}</span></label>
-              <div class="knowledge-body text-secondary small mt-1">{{$sec.Body}}</div>
-              {{if $sec.SuspectLines}}
-              <div class="alert alert-warning py-2 mt-2" role="note">
-                <div><strong>Looks like access details.</strong> Move these to Access instead of sharing them with guests:</div>
-                <ul class="mb-0 ps-3">{{range $sec.SuspectLines}}<li><code>{{.}}</code></li>{{end}}</ul>
-              </div>
-              {{end}}
-              <label class="form-check mt-2"><input class="form-check-input" type="checkbox" name="guest_{{$i}}" value="1"><span class="form-check-label">Guests can see</span></label>
-            </div>
-          </div>
-          {{else}}
-          <p class="text-secondary">No sections found in that document.</p>
-          {{end}}
-          <label class="form-check mt-2"><input class="form-check-input" type="checkbox" name="all_guest" value="true"><span class="form-check-label">Mark every selected section as guests-can-see</span></label>
-          <div class="mt-2"><button class="btn btn-primary" type="submit">Import selected sections</button></div>
-        </form>
-        {{end}}
-        {{else if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
-        <p class="text-secondary">Paste listing notes or upload a <code>.md</code> file (max 200 KB). Each <code>## heading</code> becomes one section.</p>
-        <form method="post" action="/properties/{{$.Property.ID}}/knowledge/import/preview" enctype="multipart/form-data">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <div class="mb-2"><label class="form-label" for="md-paste">Markdown</label><textarea class="form-control knowledge-input" id="md-paste" name="markdown" rows="6" placeholder="## House rules&#10;No smoking inside."></textarea></div>
-          <div class="mb-2"><label class="form-label" for="md-file">Or a .md file</label><input class="form-control" type="file" id="md-file" name="md_file" accept=".md,.markdown,text/markdown"></div>
-          <button class="btn btn-outline-primary" type="submit">Preview import</button>
-        </form>
-        {{end}}
-      </div>
-    </div>
-
-    <div class="card mb-3">
-      <div class="card-header"><h3 class="card-title mb-0">Import from PMS</h3></div>
-      <div class="card-body">
-        <p class="text-secondary">Pull the current listing details from the connected PMS into property knowledge.</p>
-        <form method="post" action="/properties/{{$.Property.ID}}/knowledge/import">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <button class="btn btn-outline-primary" type="submit">Import from PMS</button>
-        </form>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header"><h3 class="card-title mb-0">Structured knowledge</h3></div>
-      <div class="card-body">
-        <form method="post" action="/properties/{{$.Property.ID}}/knowledge/form">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <div class="mb-3"><label class="form-label" for="quiet_hours">Quiet hours</label><input class="form-control" id="quiet_hours" name="quiet_hours" value="{{index $.KnowledgeFields "quiet_hours"}}" placeholder="22:00-08:00"></div>
-          <div class="mb-3"><label class="form-label" for="parking">Parking</label><input class="form-control" id="parking" name="parking" value="{{index $.KnowledgeFields "parking"}}" placeholder="Garage spot, street rules"></div>
-          <div class="mb-3"><label class="form-label" for="pets">Pets</label><input class="form-control" id="pets" name="pets" value="{{index $.KnowledgeFields "pets"}}" placeholder="Pet policy"></div>
-          <div class="mb-3"><label class="form-label" for="check_in_notes">Check-in notes</label><textarea class="form-control knowledge-input" id="check_in_notes" name="check_in_notes" rows="3" placeholder="Arrival steps, lockbox hints">{{index $.KnowledgeFields "check_in_notes"}}</textarea></div>
-          <div class="mb-3"><label class="form-label" for="amenities">Amenities</label><textarea class="form-control knowledge-input" id="amenities" name="amenities" rows="3" placeholder="Pool, kitchen, workspace">{{index $.KnowledgeFields "amenities"}}</textarea><div class="form-hint">Comma-separated list, for example: Pool, Kitchen, Workspace.</div></div>
-          <button class="btn btn-primary" type="submit">Save structured knowledge</button>
-        </form>
-      </div>
-    </div>
-  </div>
-
-  <div class="col-lg-6" id="reply">
-    <div class="card">
-      <div class="card-header"><h3 class="card-title mb-0">Reply settings</h3></div>
-      <div class="card-body">
-        <p class="text-secondary small">Safety, access, damage, refunds, and complaints always go to a person, no matter what is set here.</p>
         {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
         <form method="post" action="/properties/{{$.Property.ID}}/reply">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <label class="form-check form-switch"><input class="form-check-input" type="checkbox" name="ai_replies_enabled" value="true"{{if $.Property.AIRepliesEnabled}} checked{{end}}><span class="form-check-label">AI replies on</span></label>
-          <div class="form-hint mb-2">When off, no AI draft is written for this property.</div>
-          <label class="form-check form-switch"><input class="form-check-input" type="checkbox" name="autopilot_enabled" value="true"{{if $.Property.AutopilotEnabled}} checked{{end}}><span class="form-check-label">Auto-send approved replies</span></label>
-          <div class="form-hint mb-2">When off, every draft waits for host review in the inbox.</div>
-          <div class="mb-3"><label class="form-label" for="reply-tone">Tone</label><select class="form-select" id="reply-tone" name="host_tone"><option value=""{{if eq $.Property.HostTone ""}} selected{{end}}>Use workspace default</option><option value="warm_professional"{{if eq $.Property.HostTone "warm_professional"}} selected{{end}}>Warm professional</option><option value="concise_friendly"{{if eq $.Property.HostTone "concise_friendly"}} selected{{end}}>Concise friendly</option><option value="luxury_concierge"{{if eq $.Property.HostTone "luxury_concierge"}} selected{{end}}>Luxury concierge</option></select></div>
-          <div class="mb-3"><label class="form-label" for="reply-instructions">House instructions for replies</label><textarea class="form-control knowledge-input" id="reply-instructions" name="reply_instructions" rows="4" placeholder="Greet guests by name, mention the sauna on Fridays">{{$.Property.ReplyInstructions}}</textarea><div class="form-hint">Preferences only. They never override safety, access, or grounding rules.</div></div>
+          <div class="mb-3">
+            <label class="form-check form-switch">
+              <input class="form-check-input" type="checkbox" name="ai_replies_enabled" value="true"{{if $.Property.AIRepliesEnabled}} checked{{end}}>
+              <span class="form-check-label">AI replies</span>
+            </label>
+            <div class="form-hint">Turn off to stop writing AI replies for this property.</div>
+          </div>
+          <div class="mb-3">
+            <div class="form-label">When a guest writes</div>
+            <label class="form-check"><input class="form-check-input" type="radio" name="autopilot_enabled" value="false"{{if not $.Property.AutopilotEnabled}} checked{{end}}><span class="form-check-label">Draft for me to review</span></label>
+            <label class="form-check"><input class="form-check-input" type="radio" name="autopilot_enabled" value="true"{{if $.Property.AutopilotEnabled}} checked{{end}}><span class="form-check-label">Send automatically</span></label>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="reply-tone">Tone</label>
+            <select class="form-select" id="reply-tone" name="host_tone">
+              <option value=""{{if eq $.Property.HostTone ""}} selected{{end}}>Use workspace default</option>
+              <option value="warm_professional"{{if eq $.Property.HostTone "warm_professional"}} selected{{end}}>Warm professional</option>
+              <option value="concise_friendly"{{if eq $.Property.HostTone "concise_friendly"}} selected{{end}}>Concise friendly</option>
+              <option value="luxury_concierge"{{if eq $.Property.HostTone "luxury_concierge"}} selected{{end}}>Luxury concierge</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="reply-instructions">House instructions</label>
+            <textarea class="form-control knowledge-input" id="reply-instructions" name="reply_instructions" rows="4" placeholder="Greet guests by name, mention the sauna on Fridays">{{$.Property.ReplyInstructions}}</textarea>
+          </div>
           <button class="btn btn-primary" type="submit">Save reply settings</button>
         </form>
         {{else}}
         <div class="datagrid">
           <div class="datagrid-item"><div class="datagrid-title">AI replies</div><div class="datagrid-content">{{if $.Property.AIRepliesEnabled}}On{{else}}Off{{end}}</div></div>
-          <div class="datagrid-item"><div class="datagrid-title">Auto-send</div><div class="datagrid-content">{{if $.Property.AutopilotEnabled}}On{{else}}Off{{end}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Mode</div><div class="datagrid-content">{{if $.Property.AutopilotEnabled}}Send automatically{{else}}Draft for me to review{{end}}</div></div>
           <div class="datagrid-item"><div class="datagrid-title">Tone</div><div class="datagrid-content">{{humanize $.Property.HostTone}}</div></div>
         </div>
         <p class="text-secondary small mb-0 mt-2">Only owners and managers can change reply settings.</p>
         {{end}}
+        <hr class="my-4">
+        <div class="text-secondary small">
+          <div class="fw-medium text-body mb-1">Always comes to you</div>
+          <ul class="mb-0 ps-3">
+            <li>Complaints</li>
+            <li>Damage</li>
+            <li>Refunds</li>
+            <li>Safety</li>
+            <li>Access problems</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+
+{{else if eq $.PropertyTab "simulate"}}
+  <div class="prop-single-col">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Simulate guest chat</h3></div>
+      <div class="card-body">
+        {{if $.TestBooking}}
+        {{with $.TestBooking}}
+        <div class="alert alert-success" role="status">
+          <div class="fw-bold">Guest sign-in address (shown once)</div>
+          <div class="d-flex gap-2 align-items-center mt-2 flex-wrap">
+            <code id="test-link-url" class="text-break">{{.URL}}</code>
+            <button class="btn btn-sm btn-outline-primary" type="button" data-copy="#test-link-url">Copy</button>
+          </div>
+          {{if eq .Status "confirmed"}}<div class="mt-2">Warning: a confirmed booking shows the real Wi-Fi password and address to whoever has this link. Share it only with testers.</div>{{end}}
+          <div class="text-secondary small mt-1">Expires {{fmtTime .ExpiresAt "UTC"}}.</div>
+        </div>
+        {{end}}
+        {{end}}
+        {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
+        <p class="text-secondary small">Create a test booking to chat as a guest. Times use the property time zone{{with $.Property}}{{if .Timezone}} ({{.Timezone}}){{end}}{{end}}.</p>
+        <form method="post" action="/properties/{{$.Property.ID}}/test-links">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <div class="mb-3">
+            <label class="form-label" for="test-guest-name">Guest name</label>
+            <input class="form-control" id="test-guest-name" name="guest_name" required maxlength="200" placeholder="Test Guest">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="test-guest-phone">Phone</label>
+            <input class="form-control" id="test-guest-phone" name="guest_phone" type="tel" autocomplete="off" placeholder="+1 555 0100">
+            <div class="form-hint">Used for the last-4-digits door code mode.</div>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="test-language">Language</label>
+            <select class="form-select" id="test-language" name="language">
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+            </select>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="test-checkin">Check-in</label>
+            <input class="form-control" id="test-checkin" name="check_in" type="datetime-local" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="test-checkout">Check-out</label>
+            <input class="form-control" id="test-checkout" name="check_out" type="datetime-local" required>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="test-status">Booking type</label>
+            <select class="form-select" id="test-status" name="status">
+              <option value="inquiry">Inquiry</option>
+              <option value="confirmed">Confirmed</option>
+            </select>
+          </div>
+          <button class="btn btn-primary" type="submit">Simulate as guest</button>
+        </form>
+        {{else}}
+        <p class="text-secondary small mb-0">Only owners and managers can create test bookings.</p>
+        {{end}}
+      </div>
+    </div>
+  </div>
+
+{{else if eq $.PropertyTab "details"}}
+  <div class="prop-single-col">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Details</h3></div>
+      <div class="card-body">
+        {{with $.Property}}
+        {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
+        <form method="post" action="/properties/{{.ID}}/basics">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <div class="mb-3">
+            <label class="form-label" for="basics-name">Name</label>
+            <input class="form-control" id="basics-name" name="name" value="{{.Name}}" required maxlength="200">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="basics-address">Address</label>
+            <input class="form-control" id="basics-address" name="address" value="{{.Address}}" maxlength="500" autocomplete="off">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="basics-tz">Time zone</label>
+            <input class="form-control" id="basics-tz" name="timezone" value="{{.Timezone}}" list="tz-list" autocomplete="off">
+            <datalist id="tz-list">{{range $.Timezones}}<option value="{{.}}"></option>{{end}}</datalist>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="basics-checkin">Check-in time</label>
+            <input class="form-control" id="basics-checkin" name="check_in_time" value="{{.CheckInTime}}" placeholder="15:00">
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="basics-checkout">Check-out time</label>
+            <input class="form-control" id="basics-checkout" name="check_out_time" value="{{.CheckOutTime}}" placeholder="11:00">
+          </div>
+          <button class="btn btn-primary" type="submit">Save details</button>
+        </form>
+        {{else}}
+        <div class="datagrid">
+          <div class="datagrid-item"><div class="datagrid-title">Name</div><div class="datagrid-content">{{.Name}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Address</div><div class="datagrid-content">{{.Address}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Time zone</div><div class="datagrid-content">{{.Timezone}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Check-in</div><div class="datagrid-content">{{.CheckInTime}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Check-out</div><div class="datagrid-content">{{.CheckOutTime}}</div></div>
+        </div>
+        {{end}}
+        {{end}}
       </div>
     </div>
 
-    <div class="card mt-3">
-      <div class="card-header"><h3 class="card-title mb-0">Archive</h3></div>
+    <div class="card border-danger-subtle mt-4">
+      <div class="card-header"><h3 class="card-title mb-0 text-danger">Archive property</h3></div>
       <div class="card-body">
         <p class="text-secondary small">Archived properties leave the inbox and dashboard. This cannot be undone from the app.</p>
         {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
@@ -278,70 +616,163 @@
       </div>
     </div>
   </div>
-
-  <div class="col-lg-6" id="test">
-    <div class="card">
-      <div class="card-header"><h3 class="card-title mb-0">Test chat</h3></div>
-      <div class="card-body">
-        {{if $.TestBooking}}
-        {{with $.TestBooking}}
-        <div class="alert alert-success" role="status">
-          <div class="fw-bold">Private test link (shown once)</div>
-          <div class="d-flex gap-2 align-items-center mt-2 flex-wrap">
-            <code id="test-link-url" class="text-break">{{.URL}}</code>
-            <button class="btn btn-sm btn-outline-primary" type="button" data-copy="#test-link-url">Copy</button>
-          </div>
-          {{if eq .Status "confirmed"}}<div class="mt-2">Warning: a confirmed booking shows the real Wi-Fi password and address to whoever has this link. Share it only with testers.</div>{{end}}
-          <div class="text-secondary small mt-1">Expires {{fmtTime .ExpiresAt "UTC"}}.</div>
-        </div>
-        {{end}}
-        {{end}}
-        {{if or (eq $.Principal.Role "owner") (eq $.Principal.Role "manager")}}
-        <p class="text-secondary small">Create a test booking to chat as the guest. Check-in and check-out use the property time zone{{with $.Property}}{{if .Timezone}} ({{.Timezone}}){{end}}{{end}}.</p>
-        <form method="post" action="/properties/{{$.Property.ID}}/test-links">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <div class="mb-3"><label class="form-label" for="test-guest-name">Guest name</label><input class="form-control" id="test-guest-name" name="guest_name" required maxlength="200" placeholder="Test Guest"></div>
-          <div class="mb-3"><label class="form-label" for="test-guest-phone">Guest phone</label><input class="form-control" id="test-guest-phone" name="guest_phone" type="tel" autocomplete="off" placeholder="+1 555 0100"><div class="form-hint">Used for the last-4-digits door code mode.</div></div>
-          <div class="mb-3"><label class="form-label" for="test-guest-email">Guest email</label><input class="form-control" id="test-guest-email" name="guest_email" type="email" autocomplete="off" placeholder="guest@example.com"></div>
-          <div class="row">
-            <div class="col-md-6 mb-3"><label class="form-label" for="test-checkin">Check-in</label><input class="form-control" id="test-checkin" name="check_in" type="datetime-local" required></div>
-            <div class="col-md-6 mb-3"><label class="form-label" for="test-checkout">Check-out</label><input class="form-control" id="test-checkout" name="check_out" type="datetime-local" required></div>
-          </div>
-          <div class="row">
-            <div class="col-md-6 mb-3"><label class="form-label" for="test-status">Status</label><select class="form-select" id="test-status" name="status"><option value="inquiry">Inquiry</option><option value="confirmed">Confirmed</option></select></div>
-            <div class="col-md-6 mb-3"><label class="form-label" for="test-language">Language</label><select class="form-select" id="test-language" name="language"><option value="en">English (en)</option><option value="es">Spanish (es)</option><option value="fr">French (fr)</option></select></div>
-          </div>
-          <button class="btn btn-primary" type="submit">Create test link</button>
-        </form>
-        {{else}}
-        <p class="text-secondary small mb-0">Only owners and managers can create test links.</p>
-        {{end}}
-      </div>
-    </div>
-
-    <div class="card mt-3">
-      <div class="card-header"><h3 class="card-title mb-0">Free-text SOP</h3></div>
-      <div class="card-body">
-        <form method="post" action="/properties/{{$.Property.ID}}/knowledge/text">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <div class="mb-3"><label class="form-label" for="kb-title">Title</label><input class="form-control" id="kb-title" name="title" value="Standard operating notes"></div>
-          <div class="mb-3"><label class="form-label" for="free_text">SOP notes</label><textarea class="form-control knowledge-input" id="free_text" name="free_text" rows="6" placeholder="House rules, escalation contacts, local tips">{{$.FreeText}}</textarea></div>
-          <button class="btn btn-primary" type="submit">Save SOP notes</button>
-        </form>
-      </div>
-    </div>
-  </div>
-</div>
-
-{{if $.KnowledgeItems}}
-<div class="card mt-3">
-  <div class="card-header"><h3 class="card-title mb-0">Knowledge history</h3></div>
-  <div class="list-group list-group-flush">
-    {{range $.KnowledgeItems}}<div class="list-group-item"><span class="badge bg-secondary-lt">{{humanize .Source}}</span> <span class="text-secondary small">{{fmtTime .UpdatedAt "UTC"}}</span>{{if .FreeText}}<div class="small text-secondary text-truncate mt-1">{{.FreeText}}</div>{{end}}</div>{{end}}
-  </div>
-</div>
 {{end}}
+
 <script>
-(function(){function b(){var btn=document.querySelector('[data-copy]');if(!btn){return;}btn.addEventListener('click',function(){var el=document.querySelector(btn.getAttribute('data-copy'));if(!el){return;}var t=el.textContent;function done(){btn.textContent='Copied';setTimeout(function(){btn.textContent='Copy';},2000);}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(done,function(){fallback();});}else{fallback();}function fallback(){try{var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);done();}catch(e){}}});}if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',b);}else{b();}})();
+(function(){
+  function initCopy(){
+    var btn=document.querySelector('[data-copy]');
+    if(!btn){return;}
+    btn.addEventListener('click',function(){
+      var el=document.querySelector(btn.getAttribute('data-copy'));
+      if(!el){return;}
+      var t=el.textContent;
+      function done(){btn.textContent='Copied';setTimeout(function(){btn.textContent='Copy';},2000);}
+      if(navigator.clipboard&&navigator.clipboard.writeText){
+        navigator.clipboard.writeText(t).then(done,function(){fallback();});
+      }else{fallback();}
+      function fallback(){
+        try{var ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();document.execCommand('copy');document.body.removeChild(ta);done();}catch(e){}
+      }
+    });
+  }
+
+  function initPasswordToggle(){
+    document.querySelectorAll('[data-toggle-password]').forEach(function(btn){
+      btn.addEventListener('click',function(){
+        var input=document.querySelector(btn.getAttribute('data-toggle-password'));
+        if(!input){return;}
+        var show=input.type==='password';
+        input.type=show?'text':'password';
+        btn.textContent=show?'Hide':'Show';
+        btn.setAttribute('aria-label',show?'Hide password':'Show password');
+      });
+    });
+  }
+
+  function initSuggestChips(){
+    var titleEl=document.getElementById('topic-title');
+    var bodyEl=document.getElementById('topic-body');
+    if(!titleEl){return;}
+    document.querySelectorAll('[data-suggest-title]').forEach(function(btn){
+      btn.addEventListener('click',function(){
+        titleEl.value=btn.getAttribute('data-suggest-title')||'';
+        titleEl.dispatchEvent(new Event('input',{bubbles:true}));
+        if(bodyEl){bodyEl.focus();}else{titleEl.focus();}
+      });
+    });
+  }
+
+  function initTopicSearch(){
+    var input=document.getElementById('topic-search');
+    var list=document.getElementById('topic-list');
+    var emptyEl=document.getElementById('topic-search-empty');
+    if(!input||!list){return;}
+    var rows=Array.prototype.slice.call(list.querySelectorAll('[data-topic-row]'));
+    function applyFilter(){
+      var q=(input.value||'').trim().toLowerCase();
+      var shown=0;
+      rows.forEach(function(row){
+        var title=(row.getAttribute('data-title')||'').toLowerCase();
+        var body=(row.getAttribute('data-body')||'').toLowerCase();
+        var match=!q||title.indexOf(q)!==-1||body.indexOf(q)!==-1;
+        row.classList.toggle('d-none',!match);
+        if(match){shown++;}
+      });
+      if(emptyEl){emptyEl.classList.toggle('d-none',shown>0||rows.length===0);}
+    }
+    input.addEventListener('input',applyFilter);
+  }
+
+  function initBulkSelect(){
+    var allBox=document.getElementById('bulk-select-all');
+    var countEl=document.getElementById('bulk-count');
+    var checks=Array.prototype.slice.call(document.querySelectorAll('.prop-topic-check'));
+    var btns=Array.prototype.slice.call(document.querySelectorAll('[data-bulk-btn]'));
+    if(!checks.length){return;}
+    function sync(){
+      var n=0;
+      checks.forEach(function(c){if(c.checked){n++;}});
+      if(countEl){countEl.textContent=n?n+' selected':'Select';}
+      if(allBox){
+        allBox.checked=n>0&&n===checks.length;
+        allBox.indeterminate=n>0&&n<checks.length;
+      }
+      btns.forEach(function(b){b.disabled=(n===0);});
+    }
+    if(allBox){
+      allBox.addEventListener('change',function(){
+        checks.forEach(function(c){c.checked=allBox.checked;});
+        sync();
+      });
+    }
+    checks.forEach(function(c){c.addEventListener('change',sync);});
+    sync();
+  }
+
+  function initImportCount(){
+    var btn=document.getElementById('import-submit-btn');
+    var boxes=Array.prototype.slice.call(document.querySelectorAll('[data-import-include]'));
+    if(!btn||!boxes.length){return;}
+    function sync(){
+      var n=0;
+      boxes.forEach(function(b){if(b.checked){n++;}});
+      btn.textContent='Import '+n+' '+(n===1?'topic':'topics');
+      btn.disabled=(n===0);
+    }
+    boxes.forEach(function(b){b.addEventListener('change',sync);});
+    sync();
+  }
+
+  function initUnsavedGuard(){
+    var form=document.getElementById('topic-editor-form');
+    if(!form){return;}
+    var titleEl=document.getElementById('topic-title');
+    var bodyEl=document.getElementById('topic-body');
+    var indicator=document.getElementById('unsaved-indicator');
+    function currentVis(){
+      var checked=form.querySelector('input[name="visibility"]:checked');
+      return checked?checked.value:'';
+    }
+    var initTitle=titleEl?titleEl.value:'';
+    var initBody=bodyEl?bodyEl.value:'';
+    var initVis=currentVis();
+    var submitted=false;
+    function isDirty(){
+      if(submitted){return false;}
+      return (titleEl&&titleEl.value!==initTitle)||(bodyEl&&bodyEl.value!==initBody)||(currentVis()!==initVis);
+    }
+    function updateIndicator(){
+      if(indicator){indicator.classList.toggle('d-none',!isDirty());}
+    }
+    form.addEventListener('input',updateIndicator);
+    form.addEventListener('change',updateIndicator);
+    form.addEventListener('submit',function(){submitted=true;});
+    var delForm=document.getElementById('delete-topic-form');
+    if(delForm){delForm.addEventListener('submit',function(e){if(!e.defaultPrevented){submitted=true;}});}
+    document.querySelectorAll('[data-guard-unsaved]').forEach(function(el){
+      el.addEventListener('click',function(e){
+        if(isDirty()&&!window.confirm('You have unsaved changes to this topic. Discard them and continue?')){
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      });
+    });
+    window.addEventListener('beforeunload',function(e){
+      if(isDirty()){e.preventDefault();e.returnValue='';}
+    });
+  }
+
+  function init(){
+    initCopy();
+    initPasswordToggle();
+    initSuggestChips();
+    initTopicSearch();
+    initBulkSelect();
+    initImportCount();
+    initUnsavedGuard();
+  }
+  if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',init);}else{init();}
+})();
 </script>
 {{end}}
