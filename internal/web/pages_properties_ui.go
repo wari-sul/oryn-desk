@@ -36,6 +36,7 @@ func propertyFromStore(p store.Property) propertyView {
 		ArchivedAt:            p.ArchivedAt,
 		AIRepliesEnabled:      p.AIRepliesEnabled,
 		ReplyInstructions:     p.ReplyInstructions,
+		ReplyLanguage:         p.ReplyLanguage,
 		HoldTopics:            append([]string(nil), p.HoldTopics...),
 		HostTone:              p.HostTone,
 		WifiName:              p.WifiName,
@@ -311,6 +312,9 @@ func (s *Server) propertyReplyUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode := strings.ToLower(strings.TrimSpace(r.FormValue("door_code_mode"))); mode != "" {
 		in.DoorCodeMode = &mode
+	}
+	if language := r.FormValue("reply_language"); language != "" {
+		in.ReplyLanguage = &language
 	}
 	if _, err := s.props.UpdateReplySettings(r.Context(), p.TenantID, id, p.UserID, in); err != nil {
 		s.writePropsError(w, r, "web: update reply settings", err)

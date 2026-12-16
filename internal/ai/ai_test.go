@@ -732,3 +732,28 @@ func TestEngineKeepsTextWrittenBeforeToolCall(t *testing.T) {
 		t.Fatalf("reply = %q, want %q", res.DraftBody, want)
 	}
 }
+
+type dashProvider struct{ system string }
+
+func (p *dashProvider) Complete(_ context.Context, req CompletionRequest) (CompletionResponse, error) {
+	p.system = req.Messages[0].Content
+	return CompletionResponse{Content: "Sure — the tub is on—always. Stay Dec 16–19 – enjoy.\n— Your host"}, nil
+}
+
+func TestEngineReplyLanguageAndDashes(t *testing.T) {
+	provider := &dashProvider{}
+	ctx := testContext(true)
+	ctx.ReplyLanguage = "en"
+	res, err := NewEngine(nil, provider, "test-model").RunTurn(context.Background(), TurnRequest{
+		GuestMessage: "Hola, ¿la tina?", GuestLanguage: "es", Sandbox: true, Context: ctx,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(provider.system, "Guest language: en\nReply only in English") {
+		t.Fatalf("english-only prompt missing:\n%s", provider.system)
+	}
+	if strings.Contains(res.DraftBody, "—") || !strings.Contains(res.DraftBody, "Sure, the tub is on, always.") || !strings.Contains(res.DraftBody, "16–19, enjoy.\n- Your host") {
+		t.Fatalf("dashes = %q", res.DraftBody)
+	}
+}

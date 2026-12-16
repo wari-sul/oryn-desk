@@ -31,6 +31,7 @@ type propertyView struct {
 	AIRepliesEnabled      bool
 	ReplyInstructions     string
 	HoldTopics            []string
+	ReplyLanguage         string
 	HostTone              string
 	WifiName              string
 	WifiPassword          string
@@ -48,7 +49,7 @@ func (s *Server) listProperties(ctx context.Context, tenantID uuid.UUID) ([]prop
 			SELECT id, integration_id, external_id, name, address, timezone,
 			       check_in_time, check_out_time, pre_checkin_window_hours,
 			       autopilot_enabled, door_code_mode, archived_at, ai_replies_enabled,
-			       reply_instructions, hold_topics, host_tone, wifi_name, wifi_password,
+			       reply_instructions, hold_topics, reply_language, host_tone, wifi_name, wifi_password,
 			       door_code, access_instructions
 			FROM properties WHERE archived_at IS NULL ORDER BY name`)
 		if err != nil {
@@ -60,7 +61,7 @@ func (s *Server) listProperties(ctx context.Context, tenantID uuid.UUID) ([]prop
 			if err := rows.Scan(&v.ID, &v.IntegrationID, &v.ExternalID, &v.Name,
 				&v.Address, &v.Timezone, &v.CheckInTime, &v.CheckOutTime,
 				&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.DoorCodeMode,
-				&v.ArchivedAt, &v.AIRepliesEnabled, &v.ReplyInstructions, &v.HoldTopics, &v.HostTone,
+				&v.ArchivedAt, &v.AIRepliesEnabled, &v.ReplyInstructions, &v.HoldTopics, &v.ReplyLanguage, &v.HostTone,
 				&v.WifiName, &v.WifiPassword, &v.DoorCode, &v.AccessInstructions); err != nil {
 				return err
 			}
@@ -88,13 +89,13 @@ func (s *Server) getProperty(ctx context.Context, tenantID, id uuid.UUID) (*prop
 			SELECT id, integration_id, external_id, name, address, timezone,
 			       check_in_time, check_out_time, pre_checkin_window_hours,
 			       autopilot_enabled, door_code_mode, archived_at, ai_replies_enabled,
-			       reply_instructions, hold_topics, host_tone, wifi_name, wifi_password,
+			       reply_instructions, hold_topics, reply_language, host_tone, wifi_name, wifi_password,
 			       door_code, access_instructions
 			FROM properties WHERE id = $1`, id).Scan(
 			&v.ID, &v.IntegrationID, &v.ExternalID, &v.Name, &v.Address,
 			&v.Timezone, &v.CheckInTime, &v.CheckOutTime,
 			&v.PreCheckinWindowHours, &v.AutopilotEnabled, &v.DoorCodeMode,
-			&v.ArchivedAt, &v.AIRepliesEnabled, &v.ReplyInstructions, &v.HoldTopics, &v.HostTone,
+			&v.ArchivedAt, &v.AIRepliesEnabled, &v.ReplyInstructions, &v.HoldTopics, &v.ReplyLanguage, &v.HostTone,
 			&v.WifiName, &v.WifiPassword, &v.DoorCode, &v.AccessInstructions)
 		if err == pgx.ErrNoRows {
 			return nil
