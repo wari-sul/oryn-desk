@@ -45,6 +45,7 @@ type ConversationSummary struct {
 	PropertyName    string
 	GuestName       string
 	Status          string
+	Channel         string
 	LastMessage     string
 	LastMessageAt   *time.Time
 	PendingDrafts   int
@@ -69,6 +70,7 @@ type ActionItemView struct {
 	ConversationID *uuid.UUID
 	PropertyID     *uuid.UUID
 	PropertyName   string
+	Channel        string
 	Kind           string
 	Title          string
 	Details        string

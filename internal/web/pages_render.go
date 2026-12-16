@@ -22,7 +22,12 @@ type dashboardData struct {
 	Body      string
 	Error     string
 
+	// Team members, action items, and audit labels stored per render.
 	Memberships []MembershipInfo
+
+	// AuditTargets maps audit entry IDs to readable target labels, so the
+	// audit table never shows bare UUIDs (#30 follow-up).
+	AuditTargets map[string]string
 
 	Conversations []workflow.ConversationSummary
 	Detail        *workflow.ConversationDetail
@@ -43,7 +48,7 @@ type dashboardData struct {
 	FreeText        string
 
 	// Properties UI: time zone picker, knowledge sections, import preview,
-	// one-time test booking link, test links per conversation, and the
+	// one-time simulation code, simulation codes per conversation, and the
 	// still-missing setup checklist.
 	Timezones     []string
 	Sections      []knowledge.Section
@@ -52,6 +57,12 @@ type dashboardData struct {
 	ImportError   string
 	TestBooking   *testBookingResult
 	TestLinks     []workflow.TestLinkView
+	// HasForm and HasFreeText mark legacy knowledge rows: the structured
+	// and SOP editors render only when their own source exists, so a
+	// host-only section can never be saved as a guest-visible legacy row.
+	HasForm        bool
+	HasFreeText    bool
+	HasIntegration bool
 
 	// ActionTimezones maps action item IDs to their property time zone
 	// so item times render in the property zone, never bare UTC (#30).
@@ -97,9 +108,9 @@ type importPreview struct {
 	Sections []knowledge.ParsedSection
 }
 
-// testBookingResult is the one-time private guest link for a test booking.
+// testBookingResult is the one-time guest simulation code for a property.
 type testBookingResult struct {
-	URL       string
+	Code      string
 	Status    string
 	ExpiresAt time.Time
 }

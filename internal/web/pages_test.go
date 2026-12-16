@@ -128,9 +128,14 @@ type mockKnowledge struct {
 	// redacted mimics PG AssembleContext outside the window: no access fields.
 	redacted      bool
 	sandboxAccess knowledge.AccessDetails
+	// customBundle, when set, replaces the canned GetBundle response.
+	customBundle *knowledge.KnowledgeBundle
 }
 
 func (m *mockKnowledge) GetBundle(context.Context, uuid.UUID, uuid.UUID) (knowledge.KnowledgeBundle, error) {
+	if m.customBundle != nil {
+		return *m.customBundle, nil
+	}
 	fields, _ := json.Marshal(map[string]string{
 		"quiet_hours": "22:00-08:00", "parking": "Garage spot 1", "pets": "No pets",
 		"check_in_notes": "Use side door", "amenities": "Pool, kitchen",
@@ -414,6 +419,7 @@ type mockInbox struct {
 func (m *mockInbox) ListConversations(context.Context, uuid.UUID) ([]workflow.ConversationSummary, error) {
 	return []workflow.ConversationSummary{{
 		ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
+		Channel:     "airbnb",
 		LastMessage: "What time is check-in?", PendingDrafts: 1, OpenActionItems: 1,
 	}}, nil
 }
@@ -426,6 +432,7 @@ func (m *mockInbox) GetConversation(context.Context, uuid.UUID, uuid.UUID) (work
 	return workflow.ConversationDetail{
 		Conversation: workflow.ConversationSummary{
 			ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
+			Channel: "airbnb",
 		},
 		PropertyID: testPropID, ReservationStatus: "confirmed", CheckIn: &checkIn, CheckOut: &checkOut,
 		Messages: []workflow.MessageView{{
@@ -632,7 +639,7 @@ func TestDashboardPagesRender(t *testing.T) {
 		{"/inbox/" + testConvID.String(), "Send"},
 		{"/properties", "Properties"},
 		{"/properties/" + testPropID.String(), "quiet_hours"},
-		{"/properties/" + testPropID.String(), "Import from PMS"},
+		{"/properties/" + testPropID.String(), "Reply settings"},
 		{"/action-items", "Check bathroom damage"},
 		{"/action-items?filter=all", "Old resolved item"},
 		{"/settings", "warm_professional"},

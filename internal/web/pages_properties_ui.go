@@ -724,6 +724,8 @@ func (s *Server) importSave(w http.ResponseWriter, r *http.Request) {
 }
 
 // testBookingCreate builds a guest test booking and shows its private link once.
+// testBookingCreate builds a guest simulation and shows its access code
+// once, with the /guest address and a copy button.
 func (s *Server) testBookingCreate(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -785,14 +787,14 @@ func (s *Server) testBookingCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.TestBooking = &testBookingResult{
-		URL:       guestLinkURL(r, created.Token),
+		Code:      created.Token,
 		Status:    created.Status,
 		ExpiresAt: created.ExpiresAt,
 	}
 	s.renderDashboard(w, r, "property_detail.html", *data)
 }
 
-// testLinkRevoke revokes one test link from the inbox thread details.
+// testLinkRevoke revokes one simulation code from the inbox thread details.
 func (s *Server) testLinkRevoke(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -816,18 +818,6 @@ func (s *Server) testLinkRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	data := s.refreshInboxData(r, p, convID)
 	s.postSuccess(w, r, "/inbox/"+convID.String(), "inbox_main", data)
-}
-
-// guestLinkURL builds the absolute private link for one secret token.
-func guestLinkURL(r *http.Request, token string) string {
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if v := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); v != "" {
-		scheme = strings.ToLower(strings.Split(v, ",")[0])
-	}
-	return scheme + "://" + strings.TrimSpace(r.Host) + "/t/" + token
 }
 
 // parseLocalDateTime reads a datetime-local value in the property zone.
@@ -866,19 +856,34 @@ func (s *Server) propertyDetailData(r *http.Request, p *Principal, id uuid.UUID)
 		view.AccessInstructions = ""
 	}
 	data := dashboardData{Title: view.Name, Principal: p, Property: &view,
-		Message: savedMessage(r.URL.Query().Get("saved")), Timezones: commonTimezones}
+		Message: savedMessage(r.URL.Query().Get("saved")), Timezones: commonTimezones,
+		HasIntegration: view.IntegrationID != nil}
 	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
-		data.KnowledgeItems = bundle.Items
+		// Legacy editors read only their own source: form rows feed the
+		// structured card, free_text rows feed the SOP card. Section rows
+		// (which store their body in the same free_text column) never flow
+		// into either, and stay out of the knowledge history.
 		var items []structFields
 		for _, it := range bundle.Items {
-			items = append(items, structFields{Fields: it.Fields})
-			if it.Source == "free_text" && it.FreeText != "" && data.FreeText == "" {
-				data.FreeText = it.FreeText
-			}
-			if data.FreeText == "" && it.FreeText != "" {
-				data.FreeText = it.FreeText
+			switch it.Source {
+			case "form", "pms_import":
+				data.HasForm = data.HasForm || it.Source == "form"
+				items = append(items, structFields{Fields: it.Fields})
+			case "free_text":
+				data.HasFreeText = true
+				if data.FreeText == "" {
+					data.FreeText = it.FreeText
+				}
 			}
 		}
+		var history []knowledge.StructuredKnowledge
+		for _, it := range bundle.Items {
+			if it.Source == "section" {
+				continue
+			}
+			history = append(history, it)
+		}
+		data.KnowledgeItems = history
 		data.KnowledgeFields = knowledgeFieldsFromBundle(items)
 	}
 	if s.usingSectionsService() {

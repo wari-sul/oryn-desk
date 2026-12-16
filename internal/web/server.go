@@ -41,7 +41,7 @@ type Server struct {
 	reply     workflow.ReplyService
 	// Properties owns manual property CRUD plus reply settings and
 	// archiving; Sections owns knowledge sections and markdown import;
-	// TestChat owns guest test bookings and the secret-link thread.
+	// TestChat backs guest simulation sign-in plus the host test card.
 	props    properties.Service
 	sections knowledge.SectionService
 	testchat workflow.TestChatService

@@ -24,6 +24,8 @@ func templateFuncMap() template.FuncMap {
 		"statusBadgeClass":   statusBadgeClass,
 		"priorityBadgeClass": priorityBadgeClass,
 		"actionTime":         actionTime,
+		"channelLabel":       channelLabel,
+		"auditTarget":        auditTarget,
 	}
 }
 
@@ -212,6 +214,72 @@ func actorDisplay(id any, names map[string]string) string {
 
 func addonClass(s string) string {
 	return "bg-secondary-lt"
+}
+
+// channelLabel renders a readable channel badge label. Unknown channels
+// fall back to a humanized raw value; empty renders nothing.
+func channelLabel(channel string) string {
+	switch strings.ToLower(strings.TrimSpace(channel)) {
+	case "":
+		return ""
+	case "airbnb":
+		return "Airbnb"
+	case "booking", "bookingcom", "booking.com":
+		return "Booking.com"
+	case "vrbo":
+		return "Vrbo"
+	case "marriott":
+		return "Marriott"
+	case "expedia":
+		return "Expedia"
+	case "direct":
+		return "Direct"
+	case "test", "testchat":
+		return "Test"
+	case "mock":
+		return "Mock"
+	default:
+		return humanizeLabel(channel)
+	}
+}
+
+// auditTarget renders one audit entry target: a precomputed readable label
+// when the settings page resolved one, otherwise the kind of thing from
+// the action, never a bare UUID.
+func auditTarget(target string, labels map[string]string) string {
+	if labels != nil {
+		if label, ok := labels[target]; ok && strings.TrimSpace(label) != "" {
+			return label
+		}
+	}
+	if target == "" {
+		return "-"
+	}
+	if looksLikeUUID(target) {
+		return "Item"
+	}
+	return target
+}
+
+// looksLikeUUID reports a canonical 8-4-4-4-12 UUID shape, so an
+// unresolved audit target never renders as a bare ID.
+func looksLikeUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, c := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // actionTime renders an action item's creation time in its property time

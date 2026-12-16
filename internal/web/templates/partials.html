@@ -25,6 +25,7 @@
           <div class="conv-prop">{{.PropertyName}}</div>
           <div class="conv-preview">{{if .LastMessage}}{{.LastMessage}}{{else}}No messages yet{{end}}</div>
           <div class="d-flex gap-1 flex-wrap mt-1">
+            {{if .Channel}}<span class="badge bg-secondary-lt">{{channelLabel .Channel}}</span>{{end}}
             {{if .PendingDrafts}}<span class="badge bg-warning-lt">Needs reply</span>{{end}}
             {{if .OpenActionItems}}<span class="badge bg-danger-lt">Urgent</span>{{end}}
           </div>
@@ -57,6 +58,7 @@
       </div>
       <div class="d-flex gap-1 flex-wrap mt-1 align-items-center">
         <span class="badge bg-secondary-lt">{{humanize .Detail.Conversation.Status}}</span>
+        {{if .Detail.Conversation.Channel}}<span class="badge bg-secondary-lt">{{channelLabel .Detail.Conversation.Channel}}</span>{{end}}
         {{if .Detail.AutopilotEnabled}}<span class="badge bg-success-lt">Autopilot on</span>{{end}}
       </div>
     </div>
@@ -136,7 +138,7 @@
     <h4 class="subheader">Guest</h4>
     <div class="mb-3"><strong>{{.Detail.Conversation.GuestName}}</strong></div>
     <h4 class="subheader">Property</h4>
-    <div class="mb-3">{{.Detail.Conversation.PropertyName}}</div>
+    <div class="mb-3">{{.Detail.Conversation.PropertyName}}{{if .Detail.Conversation.Channel}} <span class="badge bg-secondary-lt">{{channelLabel .Detail.Conversation.Channel}}</span>{{end}}</div>
     {{if eq .Detail.Conversation.PropertyName "Unassigned property"}}
     {{if .Properties}}
     <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/property" hx-post="/inbox/{{.Detail.Conversation.ID}}/property" hx-target="#inbox-main" hx-swap="outerHTML" class="mb-3">
@@ -176,7 +178,7 @@
 
 {{define "test_links"}}
 {{if .Detail}}
-<h4 class="subheader mt-3">Test links</h4>
+<h4 class="subheader mt-3">Simulation codes</h4>
 {{if .TestLinks}}
 <div class="list-group list-group-flush mb-2">
   {{range .TestLinks}}
@@ -186,7 +188,7 @@
       <span class="text-secondary small">expires {{fmtTime .ExpiresAt "UTC"}}</span>
     </div>
     {{if not .RevokedAt}}
-    <form method="post" action="/inbox/{{.ConversationID}}/test-links/{{.ID}}/revoke" hx-post="/inbox/{{.ConversationID}}/test-links/{{.ID}}/revoke" hx-target="#inbox-main" hx-swap="outerHTML" class="mt-1" data-confirm="Revoke this test link? Guests with the link will lose access.">
+    <form method="post" action="/inbox/{{.ConversationID}}/test-links/{{.ID}}/revoke" hx-post="/inbox/{{.ConversationID}}/test-links/{{.ID}}/revoke" hx-target="#inbox-main" hx-swap="outerHTML" class="mt-1" data-confirm="Revoke this simulation code? The guest session will stop working.">
       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
       <button class="btn btn-sm btn-outline-danger" type="submit">Revoke</button>
     </form>
@@ -195,7 +197,7 @@
   {{end}}
 </div>
 {{else}}
-<p class="text-secondary small">No test links for this conversation. Create one from the property Test tab.</p>
+<p class="text-secondary small">No simulation codes for this conversation. Create one from the property Simulate tab.</p>
 {{end}}
 {{end}}
 {{end}}
