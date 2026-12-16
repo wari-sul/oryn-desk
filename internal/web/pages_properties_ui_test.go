@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/wari-sul/oryn-desk/internal/config"
+	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/properties"
 	"github.com/wari-sul/oryn-desk/internal/store"
@@ -163,6 +164,23 @@ func (m *mockProps) UpdateReplySettings(_ context.Context, tenantID, id, _ uuid.
 	}
 	if in.DoorCodeMode != nil {
 		p.DoorCodeMode = *in.DoorCodeMode
+	}
+	if in.HoldTopics != nil {
+		seen := make(map[string]bool, len(*in.HoldTopics))
+		for _, raw := range *in.HoldTopics {
+			v := strings.ToLower(strings.TrimSpace(raw))
+			if !events.IsHoldTopic(v) {
+				return store.Property{}, properties.ErrValidation
+			}
+			seen[v] = true
+		}
+		out := make([]string, 0, len(seen))
+		for _, canonical := range events.HoldTopics {
+			if seen[canonical] {
+				out = append(out, canonical)
+			}
+		}
+		p.HoldTopics = out
 	}
 	m.props[id] = p
 	m.replies++
@@ -716,7 +734,12 @@ func TestPropertyDetail(t *testing.T) {
 		}{
 			{"/import", []string{"Import topics from Markdown", "200 KB limit", "Preview topics"}},
 			{"/access", []string{"door_code_mode", "wifi_password", "pre_checkin_window_hours", "Only confirmed guests inside the pre-check-in window get these."}},
-			{"/replies", []string{"AI replies", "Draft for me to review", "Send automatically", "reply_instructions", "Always comes to you", "Complaints", "Refunds"}},
+			{"/replies", []string{
+				"AI replies", "Draft for me to review", "Send automatically", "reply_instructions",
+				"Always ask me first", "Early check-in / late checkout", "Pricing &amp; fees", "Pets", "Cancellation",
+				"Questions matching these wait for your approval",
+				"Always comes to you", "Complaints", "Refunds",
+			}},
 			{"/simulate", []string{"test-links", "Simulate as guest"}},
 			{"/details", []string{"Save details", "Archive property", "cannot be undone"}},
 		}
@@ -807,11 +830,12 @@ func TestBasicsReplyAccessArchive(t *testing.T) {
 		}
 	})
 
-	t.Run("reply save", func(t *testing.T) {
+	t.Run("reply save and hold topics", func(t *testing.T) {
 		h := newPropsHarness(t)
 		form := url.Values{
 			"ai_replies_enabled": {"true"}, "autopilot_enabled": {"false"},
 			"host_tone": {"concise_friendly"}, "reply_instructions": {"Greet by name."},
+			"hold_topics": {"early_late", "pets"},
 		}
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/reply", owner, form))
 		if rec.Code != http.StatusSeeOther || h.props.replies != 1 {
@@ -819,6 +843,38 @@ func TestBasicsReplyAccessArchive(t *testing.T) {
 		}
 		if loc := rec.Header().Get("Location"); loc != base+"/replies?saved=reply" {
 			t.Fatalf("location = %q", loc)
+		}
+		got := h.props.props[testPropID].HoldTopics
+		if len(got) != 2 || got[0] != "early_late" || got[1] != "pets" {
+			t.Fatalf("saved hold_topics = %v, want [early_late pets]", got)
+		}
+		rec = serveRequest(h, authedRequest(t, "GET", base+"/replies", owner, nil))
+		body := rec.Body.String()
+		if !strings.Contains(body, `value="early_late" checked`) || !strings.Contains(body, `value="pets" checked`) {
+			t.Fatalf("replies GET missing checked hold topics")
+		}
+		if strings.Contains(body, `value="pricing_fees" checked`) || strings.Contains(body, `value="cancellation" checked`) {
+			t.Fatalf("replies GET checked unselected hold topics")
+		}
+
+		// Submitting the replies form with no checkboxes ticked clears hold_topics.
+		clearForm := url.Values{
+			"ai_replies_enabled": {"true"}, "autopilot_enabled": {"false"},
+			"host_tone": {"concise_friendly"}, "reply_instructions": {"Greet by name."},
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/reply", owner, clearForm))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("clear hold_topics = %d", rec.Code)
+		}
+		if got := h.props.props[testPropID].HoldTopics; len(got) != 0 {
+			t.Fatalf("hold_topics after clearing = %v, want empty", got)
+		}
+
+		// Invalid hold topic is rejected with 400.
+		badForm := url.Values{"hold_topics": {"not_a_real_topic"}}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/reply", owner, badForm))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid hold_topics = %d, want 400", rec.Code)
 		}
 	})
 

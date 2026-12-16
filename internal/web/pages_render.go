@@ -68,6 +68,8 @@ type dashboardData struct {
 	ImportError      string
 	TestBooking      *testBookingResult
 	TestLinks        []workflow.TestLinkView
+	HoldTopicOptions []holdTopicOption
+	HoldTopicLabels  []string
 
 	// ActionTimezones maps action item IDs to their property time zone
 	// so item times render in the property zone, never bare UTC (#30).
@@ -135,6 +137,13 @@ type importPreview struct {
 	Filename string
 	Raw      string
 	Sections []importPreviewSection
+}
+
+// holdTopicOption renders one "Always ask me first" checkbox on the Replies tab.
+type holdTopicOption struct {
+	Value   string
+	Label   string
+	Checked bool
 }
 
 // testBookingResult is the one-time private guest link for a test booking.

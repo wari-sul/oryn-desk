@@ -21,6 +21,7 @@ import (
 
 	"github.com/wari-sul/oryn-desk/internal/config"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/properties"
 	"github.com/wari-sul/oryn-desk/internal/store"
 	"github.com/wari-sul/oryn-desk/internal/store/storetest"
 	"github.com/wari-sul/oryn-desk/internal/web"
@@ -539,10 +540,12 @@ func TestPropertyDetailRedactionAccessAndKnowledge(t *testing.T) {
 	e := setupAuthEnv(t, storetest.SuperuserOwner)
 	mockSyncSvc := &mockSync{}
 	knowledgeSvc := knowledge.NewService(e.pool)
+	propsSvc := properties.NewService(e.pool)
 	srv, err := web.NewServer(web.Deps{
 		Config:    config.Config{MockPMSEnabled: true},
 		Pool:      e.pool,
 		Auth:      e.auth,
+		Props:     propsSvc,
 		Knowledge: knowledgeSvc,
 		Sections:  knowledgeSvc,
 		Sync:      mockSyncSvc,
@@ -718,5 +721,38 @@ func TestPropertyDetailRedactionAccessAndKnowledge(t *testing.T) {
 		if strings.Contains(item.Title, "Owner safe") || strings.Contains(item.FreeText, "Locker 9B") {
 			t.Fatalf("host-only topic leaked into AssembleContext: %+v", item)
 		}
+	}
+
+	// Replies form persists hold_topics to Postgres and clears them when unchecked.
+	rec = post(ownerP, ownerTok, propPath+"/reply", url.Values{
+		"ai_replies_enabled": {"true"}, "autopilot_enabled": {"true"},
+		"hold_topics": {"early_late", "cancellation"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("reply save = %d body=%s", rec.Code, rec.Body.String())
+	}
+	storedProp, err := propsSvc.GetProperty(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedProp.HoldTopics) != 2 || storedProp.HoldTopics[0] != "early_late" || storedProp.HoldTopics[1] != "cancellation" {
+		t.Fatalf("stored HoldTopics = %v, want [early_late cancellation]", storedProp.HoldTopics)
+	}
+	rec = get(ownerP, ownerTok, propPath+"/replies")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `value="early_late" checked`) {
+		t.Fatalf("replies GET missing checked early_late")
+	}
+	rec = post(ownerP, ownerTok, propPath+"/reply", url.Values{
+		"ai_replies_enabled": {"true"}, "autopilot_enabled": {"false"},
+	})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("reply clear = %d body=%s", rec.Code, rec.Body.String())
+	}
+	storedProp, err = propsSvc.GetProperty(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(storedProp.HoldTopics) != 0 {
+		t.Fatalf("cleared HoldTopics = %v, want empty", storedProp.HoldTopics)
 	}
 }

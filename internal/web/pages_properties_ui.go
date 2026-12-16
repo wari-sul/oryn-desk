@@ -15,6 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/properties"
 	"github.com/wari-sul/oryn-desk/internal/store"
@@ -33,6 +35,7 @@ func propertyFromStore(p store.Property) propertyView {
 		ArchivedAt:            p.ArchivedAt,
 		AIRepliesEnabled:      p.AIRepliesEnabled,
 		ReplyInstructions:     p.ReplyInstructions,
+		HoldTopics:            append([]string(nil), p.HoldTopics...),
 		HostTone:              p.HostTone,
 		WifiName:              p.WifiName,
 		WifiPassword:          p.WifiPassword,
@@ -293,9 +296,17 @@ func (s *Server) propertyReplyUpdate(w http.ResponseWriter, r *http.Request) {
 	autoEnabled := parseBoolValue(r.FormValue("autopilot_enabled"))
 	tone := strings.TrimSpace(r.FormValue("host_tone"))
 	instructions := strings.TrimSpace(r.FormValue("reply_instructions"))
+	// Always send a non-nil slice so unchecking every box clears hold_topics.
+	holdTopics := make([]string, 0, len(r.PostForm["hold_topics"]))
+	for _, raw := range r.PostForm["hold_topics"] {
+		if v := strings.ToLower(strings.TrimSpace(raw)); v != "" {
+			holdTopics = append(holdTopics, v)
+		}
+	}
 	in := properties.ReplySettingsInput{
 		AIRepliesEnabled: &aiEnabled, AutopilotEnabled: &autoEnabled,
 		HostTone: &tone, ReplyInstructions: &instructions,
+		HoldTopics: &holdTopics,
 	}
 	if mode := strings.ToLower(strings.TrimSpace(r.FormValue("door_code_mode"))); mode != "" {
 		in.DoorCodeMode = &mode
@@ -1067,13 +1078,15 @@ func (s *Server) propertyDetailDataForTab(r *http.Request, p *Principal, id uuid
 		tab = "knowledge"
 	}
 	data := dashboardData{
-		Title:           view.Name,
-		Principal:       p,
-		Property:        &view,
-		PropertyTab:     tab,
-		Message:         savedMessage(r.URL.Query().Get("saved")),
-		Timezones:       commonTimezones,
-		SuggestedTopics: suggestedTopicNames,
+		Title:            view.Name,
+		Principal:        p,
+		Property:         &view,
+		PropertyTab:      tab,
+		Message:          savedMessage(r.URL.Query().Get("saved")),
+		Timezones:        commonTimezones,
+		SuggestedTopics:  suggestedTopicNames,
+		HoldTopicOptions: buildHoldTopicOptions(view.HoldTopics),
+		HoldTopicLabels:  holdTopicLabels(view.HoldTopics),
 	}
 
 	var allLegacy []legacyKnowledgeView
@@ -1108,6 +1121,36 @@ func (s *Server) propertyDetailDataForTab(r *http.Request, p *Principal, id uuid
 		data.LegacyKnowledge = allLegacy
 	}
 	return &data, nil
+}
+
+func buildHoldTopicOptions(selected []string) []holdTopicOption {
+	active := make(map[string]bool, len(selected))
+	for _, t := range selected {
+		active[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+	opts := make([]holdTopicOption, 0, len(events.HoldTopics))
+	for _, topic := range events.HoldTopics {
+		opts = append(opts, holdTopicOption{
+			Value:   topic,
+			Label:   ai.HoldTopicLabel(topic),
+			Checked: active[topic],
+		})
+	}
+	return opts
+}
+
+func holdTopicLabels(selected []string) []string {
+	active := make(map[string]bool, len(selected))
+	for _, t := range selected {
+		active[strings.ToLower(strings.TrimSpace(t))] = true
+	}
+	var labels []string
+	for _, topic := range events.HoldTopics {
+		if active[topic] {
+			labels = append(labels, ai.HoldTopicLabel(topic))
+		}
+	}
+	return labels
 }
 
 func populateKnowledgeTab(data *dashboardData, r *http.Request, p *Principal, allSections []knowledge.Section, allLegacy []legacyKnowledgeView) {
