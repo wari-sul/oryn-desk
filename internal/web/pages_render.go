@@ -29,6 +29,12 @@ type dashboardData struct {
 	// offer a one-shot delayed refresh while the draft job runs.
 	SimulateQueued bool
 
+	// Inbox enrichment for the three-pane layout.
+	PropertyTimezone string
+	PendingDraft     *workflow.DraftView
+	FailedMessages   []workflow.MessageView
+	ActorNames       map[string]string
+
 	Properties      []propertyView
 	Property        *propertyView
 	KnowledgeFields map[string]string
@@ -49,6 +55,14 @@ type dashboardData struct {
 	Sandbox      *ai.TurnResult
 	SandboxInput sandboxInputView
 	EvalResults  []ai.EvalResult
+
+	// Dashboard attention sections.
+	DashboardDrafts   []dashboardDraftItem
+	DashboardUrgent   []workflow.ActionItemView
+	DashboardOpen     []workflow.ActionItemView
+	DashboardCheckins []reservationView
+	LastSyncAt        *string
+	LastSyncText      string
 }
 
 type sandboxInputView struct {
@@ -76,7 +90,7 @@ func parseDashboardTemplates() (map[string]*template.Template, error) {
 		"action_items.html", "settings.html", "sandbox.html",
 	}
 	for _, name := range names {
-		t, err := template.New(name).ParseFS(templatesFS,
+		t, err := template.New(name).Funcs(templateFuncMap()).ParseFS(templatesFS,
 			"templates/layout.html", "templates/partials.html", "templates/"+name)
 		if err != nil {
 			return nil, err

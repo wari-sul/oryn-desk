@@ -37,6 +37,7 @@ type Server struct {
 	autopilot workflow.AutopilotService
 	audit     workflow.AuditService
 	inbox     workflow.InboxService
+	reply     workflow.ReplyService
 	tmpl      map[string]*template.Template
 	handler   http.Handler
 
@@ -62,6 +63,7 @@ type Deps struct {
 	Autopilot workflow.AutopilotService
 	Audit     workflow.AuditService
 	Inbox     workflow.InboxService
+	Reply     workflow.ReplyService
 	Logger    *slog.Logger
 }
 
@@ -106,6 +108,9 @@ func NewServer(d Deps) (*Server, error) {
 	if d.Inbox == nil {
 		d.Inbox = workflow.StubInbox{}
 	}
+	if d.Reply == nil {
+		d.Reply = workflow.StubReply{}
+	}
 	logger := d.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -114,7 +119,7 @@ func NewServer(d Deps) (*Server, error) {
 		cfg: d.Config, pool: d.Pool, registry: d.Registry, auth: d.Auth,
 		pms: d.PMS, knowledge: d.Knowledge, sync: d.Sync, ai: d.AI,
 		messaging: d.Messaging, drafts: d.Drafts, actions: d.Actions,
-		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, tmpl: tmpl,
+		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, reply: d.Reply, tmpl: tmpl,
 		loginLimiter: newLoginLimiter(),
 		loginSem:     make(chan struct{}, loginSemaphoreSize),
 		logger:       logger,
@@ -238,7 +243,7 @@ func (s *Server) home(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.renderDashboard(w, r, "dashboard.html", dashboardData{Title: "Dashboard", Principal: p})
+	s.renderDashboard(w, r, "dashboard.html", s.dashboardData(r, p))
 }
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {

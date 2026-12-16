@@ -108,10 +108,29 @@ func knowledgeFieldsFromBundle(items []structFields) map[string]string {
 			continue
 		}
 		for k, v := range m {
-			out[k] = fmt.Sprint(v)
+			out[k] = knowledgeValueToString(v)
 		}
 	}
 	return out
+}
+
+// knowledgeValueToString renders arrays as a readable comma list so PMS
+// imports like ["wifi","pool"] never show as Go slice brackets.
+func knowledgeValueToString(v any) string {
+	switch t := v.(type) {
+	case []any:
+		parts := make([]string, 0, len(t))
+		for _, e := range t {
+			if s := strings.TrimSpace(fmt.Sprint(e)); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ", ")
+	case []string:
+		return strings.Join(t, ", ")
+	default:
+		return fmt.Sprint(v)
+	}
 }
 
 type structFields struct {
@@ -236,7 +255,11 @@ func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, key := range []string{"quiet_hours", "parking", "pets", "check_in_notes", "amenities"} {
 		if _, present := r.PostForm[key]; present {
-			merged[key] = strings.TrimSpace(r.FormValue(key))
+			v := strings.TrimSpace(r.FormValue(key))
+			if key == "amenities" {
+				v = normalizeAmenitiesInput(v)
+			}
+			merged[key] = v
 		}
 	}
 	raw, _ := json.Marshal(merged)
@@ -249,6 +272,38 @@ func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.postSuccess(w, r, propertySavedURL(id, "knowledge"), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+// normalizeAmenitiesInput keeps the amenities round-trip stable: legacy
+// bracket strings like "[wifi pool]" become "wifi, pool", and comma or
+// newline lists are canonicalized with one comma separator.
+func normalizeAmenitiesInput(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+		v = strings.TrimSpace(v[1 : len(v)-1])
+	}
+	if v == "" {
+		return ""
+	}
+	parts := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '\n' || r == ';' })
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		// Split legacy space-joined bracket content.
+		if !strings.Contains(v, ",") && len(parts) == 1 {
+			for _, w := range strings.Fields(p) {
+				if w != "" {
+					out = append(out, w)
+				}
+			}
+			continue
+		}
+		out = append(out, p)
+	}
+	return strings.Join(out, ", ")
 }
 
 func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {

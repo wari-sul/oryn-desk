@@ -26,7 +26,7 @@ type pageData struct {
 // Each page is parsed with the layout only, so the shared "content" define
 // never collides across pages.
 func parsePage(name string) (*template.Template, error) {
-	return template.New(name).ParseFS(templatesFS, "templates/layout.html", "templates/"+name)
+	return template.New(name).Funcs(templateFuncMap()).ParseFS(templatesFS, "templates/layout.html", "templates/"+name)
 }
 
 func parseTemplates() (map[string]*template.Template, error) {

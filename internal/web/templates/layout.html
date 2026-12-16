@@ -20,9 +20,6 @@ try{var okey="oryn-theme";var otheme=localStorage.getItem(okey);if(!otheme){othe
 <div class="page">
   <aside class="navbar navbar-vertical navbar-expand-lg" aria-label="Primary">
     <div class="container-fluid">
-      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Toggle navigation">
-        <span class="navbar-toggler-icon"></span>
-      </button>
       <a class="navbar-brand" href="/" aria-label="ORYN Desk home">
         <span class="navbar-brand-icon me-2" aria-hidden="true"><i class="ti ti-inbox"></i></span><span>ORYN Desk</span>
       </a>
@@ -56,9 +53,9 @@ try{var okey="oryn-theme";var otheme=localStorage.getItem(okey);if(!otheme){othe
     </div>
   </aside>
   <div class="page-wrapper">
-    <header class="navbar navbar-expand-md d-print-none" aria-label="Top bar">
+    <header class="navbar navbar-expand-md d-print-none topbar" aria-label="Top bar">
       <div class="container-xl">
-        <button class="navbar-toggler d-lg-none me-2" type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Open navigation">
+        <button class="navbar-toggler me-2" type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Open navigation">
           <span class="navbar-toggler-icon"></span>
         </button>
         <a class="navbar-brand d-lg-none" href="/">ORYN Desk</a>
@@ -81,10 +78,11 @@ try{var okey="oryn-theme";var otheme=localStorage.getItem(okey);if(!otheme){othe
         </div>
       </div>
     </header>
+    {{block "page_header" .}}{{end}}
     <div class="page-body">
-      <div class="container-xl">
+      <div class="container-xl" data-page-body>
         <div id="htmx-error" class="alert alert-danger d-none" role="alert" aria-live="assertive"></div>
-        {{template "content" .}}
+        {{block "content" .}}{{end}}
       </div>
     </div>
     <footer class="footer footer-transparent d-print-none">
@@ -94,7 +92,7 @@ try{var okey="oryn-theme";var otheme=localStorage.getItem(okey);if(!otheme){othe
 </div>
 <script>
 (function(){try{var key="oryn-theme";var btn=document.getElementById("theme-toggle");function current(){return document.documentElement.getAttribute("data-bs-theme")==="dark"?"dark":"light";}function apply(t){document.documentElement.setAttribute("data-bs-theme",t);try{localStorage.setItem(key,t);}catch(e){}if(btn){btn.setAttribute("aria-pressed",t==="dark"?"true":"false");}}if(btn){btn.addEventListener("click",function(){apply(current()==="dark"?"light":"dark");});btn.setAttribute("aria-pressed",current()==="dark"?"true":"false");}try{var mq=window.matchMedia("(prefers-color-scheme: dark)");if(mq.addEventListener){mq.addEventListener("change",function(e){try{if(!localStorage.getItem(key)){apply(e.matches?"dark":"light");}}catch(err){}});}}catch(e){}}catch(e){}})();
-(function(){function errEl(){return document.getElementById("htmx-error");}function loadEl(){return document.getElementById("htmx-loading");}function hideErr(){var el=errEl();if(el){el.classList.add("d-none");el.textContent="";}}function showErr(m){var el=errEl();if(!el){return;}el.textContent=m;el.classList.remove("d-none");}function hideLoad(){var l=loadEl();if(l){l.classList.add("d-none");}}function statusOf(e){try{var resp=e&&e.detail&&e.detail.ctx&&e.detail.ctx.response;return resp?resp.status:0;}catch(err){return 0;}}function markNav(){try{var path=window.location.pathname||"/";var links=document.querySelectorAll('[data-nav]');links.forEach(function(a){var base=a.getAttribute("data-nav");var active=base==="/"?(path==="/"):(path===base||path.indexOf(base+"/")===0);if(active){a.classList.add("active");a.setAttribute("aria-current","page");}else{a.classList.remove("active");a.removeAttribute("aria-current");}});}catch(e){}}function markConversation(){try{var path=window.location.pathname||"";var items=document.querySelectorAll('#conversation-list a[href^="/inbox/"]');items.forEach(function(a){var href=a.getAttribute("href");if(href&&path.indexOf(href)===0&&href!=="/inbox"){a.classList.add("active");a.setAttribute("aria-current","page");}else{a.classList.remove("active");a.removeAttribute("aria-current");}});}catch(e){}}markNav();markConversation();document.addEventListener('htmx:before:request', function () {var l=loadEl();if(l){l.classList.remove("d-none");}});document.addEventListener('htmx:response:error', function (e) {hideLoad();try{var ctx=e.detail&&e.detail.ctx;var resp=ctx&&ctx.response;var status=resp?resp.status:0;var text="";var ct="";try{ct=((resp&&resp.headers&&resp.headers.get("Content-Type"))||"").toLowerCase();text=(ctx.text||"").trim();}catch(err){}var msg="Request failed ("+status+")";if(text&&text.length<300&&text.indexOf("<")===-1&&(ct.indexOf("text/plain")!==-1||ct.indexOf("text/")===0||ct==="")){msg+=": "+text;}showErr(msg);}catch(err){showErr("Request failed");}});document.addEventListener('htmx:error', function () {hideLoad();showErr("Network error: request could not be sent.");});document.addEventListener('htmx:after:request', function (e) {hideLoad();try{if(statusOf(e)<400){hideErr();}}catch(err){}markNav();markConversation();});document.addEventListener('htmx:after:swap', function (e) {try{if(statusOf(e)<400){hideErr();}}catch(err){}markNav();markConversation();});})();
+(function(){function errEl(){return document.getElementById("htmx-error");}function loadEl(){return document.getElementById("htmx-loading");}function hideErr(){var el=errEl();if(el){el.classList.add("d-none");el.textContent="";}}function showErr(m){var el=errEl();if(!el){return;}el.textContent=m;el.classList.remove("d-none");}function hideLoad(){var l=loadEl();if(l){l.classList.add("d-none");}}function statusOf(e){try{var resp=e&&e.detail&&e.detail.ctx&&e.detail.ctx.response;return resp?resp.status:0;}catch(err){return 0;}}function markNav(){try{var path=window.location.pathname||"/";var links=document.querySelectorAll('[data-nav]');links.forEach(function(a){var base=a.getAttribute("data-nav");var active=base==="/"?(path==="/"):(path===base||path.indexOf(base+"/")===0);if(active){a.classList.add("active");a.setAttribute("aria-current","page");}else{a.classList.remove("active");a.removeAttribute("aria-current");}});}catch(e){}}function markConversation(){try{var path=window.location.pathname||"";var items=document.querySelectorAll('#conversation-list a[href^="/inbox/"]');items.forEach(function(a){var href=a.getAttribute("href");if(href&&path.indexOf(href)===0&&href!=="/inbox"){a.classList.add("active");a.setAttribute("aria-current","page");}else{a.classList.remove("active");a.removeAttribute("aria-current");}});}catch(e){}}function confirmForms(){document.addEventListener("submit",function(e){var f=e.target;if(f&&f.hasAttribute&&f.hasAttribute("data-confirm")){if(!window.confirm(f.getAttribute("data-confirm"))){e.preventDefault();}}});}markNav();markConversation();confirmForms();document.addEventListener('htmx:before:request', function () {var l=loadEl();if(l){l.classList.remove("d-none");}});document.addEventListener('htmx:response:error', function (e) {hideLoad();try{var ctx=e.detail&&e.detail.ctx;var resp=ctx&&ctx.response;var status=resp?resp.status:0;var text="";var ct="";try{ct=((resp&&resp.headers&&resp.headers.get("Content-Type"))||"").toLowerCase();text=(ctx.text||"").trim();}catch(err){}var msg="Request failed ("+status+")";if(text&&text.length<300&&text.indexOf("<")===-1&&(ct.indexOf("text/plain")!==-1||ct.indexOf("text/")===0||ct==="")){msg+=": "+text;}showErr(msg);}catch(err){showErr("Request failed");}});document.addEventListener('htmx:error', function () {hideLoad();showErr("Network error: request could not be sent.");});document.addEventListener('htmx:after:request', function (e) {hideLoad();try{if(statusOf(e)<400){hideErr();}}catch(err){}markNav();markConversation();});document.addEventListener('htmx:after:swap', function (e) {try{if(statusOf(e)<400){hideErr();}}catch(err){}markNav();markConversation();});})();
 </script>
 </body>
 </html>

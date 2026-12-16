@@ -1,16 +1,22 @@
 {{define "property_detail.html"}}{{template "layout.html" .}}{{end}}
-{{define "content"}}
+{{define "page_header"}}
 {{with .Property}}
-<div class="page-header d-print-none">
-  <div class="row align-items-center">
-    <div class="col">
-      <a href="/properties" class="d-inline-flex align-items-center gap-1 small mb-1"><i class="ti ti-arrow-left" aria-hidden="true"></i>Back to properties</a>
-      <h2 class="page-title">{{.Name}}</h2>
-      <div class="text-secondary">{{.Address}}{{if .Timezone}} - {{.Timezone}}{{end}} {{if .AutopilotEnabled}}<span class="badge bg-success-lt ms-1">Autopilot on</span>{{else}}<span class="badge bg-secondary-lt ms-1">Autopilot off</span>{{end}}</div>
+<div class="page-header-outer d-print-none">
+  <div class="container-xl">
+    <div class="page-header">
+      <div class="row align-items-center">
+        <div class="col">
+          <a href="/properties" class="d-inline-flex align-items-center gap-1 small mb-1"><i class="ti ti-arrow-left" aria-hidden="true"></i>Back to properties</a>
+          <h2 class="page-title">{{.Name}}</h2>
+          <div class="text-secondary">{{.Address}}{{if .Timezone}} · {{.Timezone}}{{end}} {{if .AutopilotEnabled}}<span class="badge bg-success-lt ms-1">Autopilot on</span>{{else}}<span class="badge bg-secondary-lt ms-1">Autopilot off</span>{{end}}</div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
 {{end}}
+{{end}}
+{{define "content"}}
 {{if $.Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{$.Error}}</div></div></div>{{end}}
 {{if $.Message}}<div class="alert alert-success" role="alert">{{$.Message}}</div>{{end}}
 
@@ -25,7 +31,7 @@
           <div class="mb-3"><label class="form-label" for="parking">Parking</label><input class="form-control" id="parking" name="parking" value="{{index .KnowledgeFields "parking"}}" placeholder="Garage spot, street rules"></div>
           <div class="mb-3"><label class="form-label" for="pets">Pets</label><input class="form-control" id="pets" name="pets" value="{{index .KnowledgeFields "pets"}}" placeholder="Pet policy"></div>
           <div class="mb-3"><label class="form-label" for="check_in_notes">Check-in notes</label><textarea class="form-control" id="check_in_notes" name="check_in_notes" rows="3" placeholder="Arrival steps, lockbox hints">{{index .KnowledgeFields "check_in_notes"}}</textarea></div>
-          <div class="mb-3"><label class="form-label" for="amenities">Amenities</label><textarea class="form-control" id="amenities" name="amenities" rows="3" placeholder="Pool, kitchen, workspace">{{index .KnowledgeFields "amenities"}}</textarea></div>
+          <div class="mb-3"><label class="form-label" for="amenities">Amenities</label><textarea class="form-control" id="amenities" name="amenities" rows="3" placeholder="Pool, kitchen, workspace">{{index .KnowledgeFields "amenities"}}</textarea><div class="form-hint">Comma-separated list, for example: Pool, Kitchen, Workspace.</div></div>
           <button class="btn btn-primary" type="submit">Save structured knowledge</button>
         </form>
       </div>
@@ -97,7 +103,7 @@
       <div class="card-header"><h3 class="card-title mb-0">Autopilot</h3></div>
       <div class="card-body">
         {{if .Property.AutopilotEnabled}}
-        <p><span class="badge bg-success-lt">Autopilot on</span> <span class="text-secondary">Approved drafts can send without a second review step in this property flow.</span></p>
+        <p><span class="badge bg-success-lt">Autopilot on</span> <span class="text-secondary">AI replies are sent with no review.</span></p>
         {{else}}
         <p><span class="badge bg-secondary-lt">Autopilot off</span> <span class="text-secondary">Drafts wait for host review in the inbox.</span></p>
         {{end}}
@@ -109,7 +115,7 @@
           <button class="btn btn-outline-danger" type="submit">Disable autopilot</button>
         </form>
         {{else}}
-        <form method="post" action="/properties/{{$.Property.ID}}/autopilot">
+        <form method="post" action="/properties/{{$.Property.ID}}/autopilot" data-confirm="When autopilot is on, AI replies are sent with no review. Enable autopilot?">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <input type="hidden" name="enabled" value="true">
           <button class="btn btn-success" type="submit">Enable autopilot</button>
@@ -122,7 +128,7 @@
     <div class="card mt-3">
       <div class="card-header"><h3 class="card-title mb-0">Knowledge history</h3></div>
       <div class="list-group list-group-flush">
-        {{range .KnowledgeItems}}<div class="list-group-item"><span class="badge bg-secondary-lt">{{.Source}}</span> <span class="text-secondary small">{{.UpdatedAt}}</span>{{if .FreeText}}<div class="small text-secondary text-truncate mt-1">{{.FreeText}}</div>{{end}}</div>{{end}}
+        {{range .KnowledgeItems}}<div class="list-group-item"><span class="badge bg-secondary-lt">{{humanize .Source}}</span> <span class="text-secondary small">{{fmtTime .UpdatedAt "UTC"}}</span>{{if .FreeText}}<div class="small text-secondary text-truncate mt-1">{{.FreeText}}</div>{{end}}</div>{{end}}
       </div>
     </div>
     {{end}}

@@ -1,14 +1,20 @@
 {{define "settings.html"}}{{template "layout.html" .}}{{end}}
-{{define "content"}}
-<div class="page-header d-print-none">
-  <div class="row align-items-center">
-    <div class="col">
-      <div class="page-pretitle">Workspace</div>
-      <h2 class="page-title">Settings</h2>
-      <div class="text-secondary">Sync, tone, team, and audit trail.</div>
+{{define "page_header"}}
+<div class="page-header-outer d-print-none">
+  <div class="container-xl">
+    <div class="page-header">
+      <div class="row align-items-center">
+        <div class="col">
+          <div class="page-pretitle">Workspace</div>
+          <h2 class="page-title">Settings</h2>
+          <div class="text-secondary">Sync, tone, team, and audit trail.</div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
+{{end}}
+{{define "content"}}
 {{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
 <div id="settings-status" aria-live="polite">{{template "settings_status" .}}</div>
 
@@ -23,9 +29,9 @@
           <tbody>
           {{range .Integrations}}
           <tr>
-            <td>{{.Provider}}</td><td class="text-secondary">{{.ExternalAccountID}}</td>
-            <td><span class="badge status-{{.Status}}">{{.Status}}</span></td>
-            <td class="text-secondary text-nowrap">{{if .LastSyncedAt}}{{.LastSyncedAt}}{{else}}-{{end}}</td>
+            <td>{{humanize .Provider}}</td><td class="text-secondary">{{.ExternalAccountID}}</td>
+            <td><span class="badge status-{{.Status}}">{{humanize .Status}}</span></td>
+            <td class="text-secondary text-nowrap">{{fmtTime .LastSyncedAt "UTC"}}</td>
             <td class="text-end">
               <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML" class="m-0">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -76,7 +82,7 @@
         {{if .Members}}
         <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>Email</th><th>Name</th><th>Role</th></tr></thead>
-          <tbody>{{range .Members}}<tr><td>{{.Email}}</td><td class="text-secondary">{{.Name}}</td><td><span class="badge bg-secondary-lt">{{.Role}}</span></td></tr>{{end}}</tbody>
+          <tbody>{{range .Members}}<tr><td>{{.Email}}</td><td class="text-secondary">{{.Name}}</td><td><span class="badge bg-secondary-lt">{{humanize .Role}}</span></td></tr>{{end}}</tbody>
         </table></div>
         {{else}}<p class="text-secondary mb-0 p-3">No team members listed.</p>{{end}}
       </div>
@@ -90,7 +96,7 @@
         {{if .Audit}}
         <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr></thead>
-          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{.CreatedAt}}</td><td>{{.Action}}</td><td class="text-secondary">{{.Target}}</td><td class="text-secondary">{{if .ActorUserID}}{{.ActorUserID}}{{else}}-{{end}}</td></tr>{{end}}</tbody>
+          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td><td>{{humanize .Action}}</td><td class="text-secondary">{{if .Target}}{{if len .Target}}{{.Target}}{{else}}-{{end}}{{else}}-{{end}}</td><td class="text-secondary">{{actorName .ActorUserID $.ActorNames}}</td></tr>{{end}}</tbody>
         </table></div>
         {{else}}<p class="text-secondary mb-0 p-3">No audit entries yet.</p>{{end}}
       </div>

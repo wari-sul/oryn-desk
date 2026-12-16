@@ -49,12 +49,7 @@ func (s *Server) inboxPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		data.Conversations = convs
 	}
-	if len(data.Conversations) > 0 {
-		if detail, err := s.inbox.GetConversation(r.Context(), p.TenantID, data.Conversations[0].ID); err == nil {
-			d := detail
-			data.Detail = &d
-		}
-	}
+	s.enrichInboxDetail(r, p, &data)
 	if isHTMX(r) {
 		s.renderPartial(w, r, "inbox_main", data)
 		return
@@ -84,6 +79,7 @@ func (s *Server) inboxDetailPage(w http.ResponseWriter, r *http.Request) {
 	} else {
 		data.Error = "Conversation is unavailable right now."
 	}
+	s.enrichInboxDetail(r, p, &data)
 	if isHTMX(r) {
 		// Refresh targets ask for the full main region; plain thread
 		// navigation keeps the narrower thread swap.
@@ -106,6 +102,7 @@ func (s *Server) refreshInboxData(r *http.Request, p *Principal, convID uuid.UUI
 		d := detail
 		data.Detail = &d
 	}
+	s.enrichInboxDetail(r, p, &data)
 	return data
 }
 
@@ -207,6 +204,24 @@ func (s *Server) inboxDraftApprove(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.requireDraftInConversation(w, r, p, id, draftID) {
 		return
+	}
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// Send exactly what is in the box: when the composer posts an edited
+	// body, route through the reply service so the guest gets the edited
+	// text, not stale AI output.
+	if body := strings.TrimSpace(r.FormValue("body")); body != "" {
+		if s.reply != nil {
+			if err := s.reply.SendDraftReply(r.Context(), p.TenantID, id, draftID, p.UserID, body); err != nil {
+				s.writeActionError(w, r, "web: approve draft", err)
+				return
+			}
+			data := s.refreshInboxData(r, p, id)
+			s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_main", data)
+			return
+		}
 	}
 	if err := s.drafts.ApproveAndEnqueueSend(r.Context(), p.TenantID, draftID, p.UserID); err != nil {
 		s.writeActionError(w, r, "web: approve draft", err)

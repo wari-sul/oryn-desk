@@ -1,14 +1,20 @@
 {{define "sandbox.html"}}{{template "layout.html" .}}{{end}}
-{{define "content"}}
-<div class="page-header d-print-none">
-  <div class="row align-items-center">
-    <div class="col">
-      <div class="page-pretitle">Testing</div>
-      <h2 class="page-title">Sandbox</h2>
-      <div class="text-secondary">Try a grounded turn, then run the offline eval suite.</div>
+{{define "page_header"}}
+<div class="page-header-outer d-print-none">
+  <div class="container-xl">
+    <div class="page-header">
+      <div class="row align-items-center">
+        <div class="col">
+          <div class="page-pretitle">Testing</div>
+          <h2 class="page-title">Sandbox</h2>
+          <div class="text-secondary">Try a grounded turn, simulate a thread, then run the offline eval suite.</div>
+        </div>
+      </div>
     </div>
   </div>
 </div>
+{{end}}
+{{define "content"}}
 {{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
 {{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
 
@@ -34,7 +40,7 @@
             {{if .Reservations}}
             <select class="form-select" id="reservation_id" name="reservation_id">
               <option value="">Select a reservation</option>
-              {{range .Reservations}}<option value="{{.ID}}"{{if eq .ID.String $.SandboxInput.ReservationID}} selected{{end}}>{{if .GuestName}}{{.GuestName}}{{else}}Guest{{end}} - {{if .PropertyName}}{{.PropertyName}}{{else}}{{.PropertyID}}{{end}} - {{.Status}}{{if .CheckInLabel}} - {{.CheckInLabel}}{{end}}</option>{{end}}
+              {{range .Reservations}}<option value="{{.ID}}"{{if eq .ID.String $.SandboxInput.ReservationID}} selected{{end}}>{{if .GuestName}}{{.GuestName}}{{else}}Guest{{end}} - {{if .PropertyName}}{{.PropertyName}}{{else}}{{.PropertyID}}{{end}} - {{humanize .Status}}{{if .CheckInLabel}} - {{.CheckInLabel}}{{end}}</option>{{end}}
             </select>
             {{else}}
             <input class="form-control" id="reservation_id" name="reservation_id" value="{{.SandboxInput.ReservationID}}" placeholder="Reservation UUID">
@@ -68,6 +74,39 @@
             <label class="form-check-label" for="pre_checkin">Simulate inside the pre-check-in window</label>
           </div>
           <button class="btn btn-primary" type="submit">Run turn</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card mt-3">
+      <div class="card-header"><h3 class="card-title mb-0">Simulate guest message</h3></div>
+      <div class="card-body">
+        <p class="text-secondary">Add a guest message to a real thread to test the draft flow. The draft appears in the inbox after the background job runs.</p>
+        <form method="post" action="/sandbox/simulate">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <div class="mb-3">
+            <label class="form-label" for="sandbox-conversation">Conversation</label>
+            {{if .Conversations}}
+            <select class="form-select" id="sandbox-conversation" name="conversation_id">
+              {{range .Conversations}}<option value="{{.ID}}">{{.GuestName}} · {{.PropertyName}}</option>{{end}}
+            </select>
+            {{else}}
+            <input class="form-control" id="sandbox-conversation" name="conversation_id" placeholder="Conversation UUID">
+            {{end}}
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="sandbox-sim-message">Message</label>
+            <textarea class="form-control" id="sandbox-sim-message" name="message" rows="3" required placeholder="Type a guest message to test the draft flow"></textarea>
+          </div>
+          <div class="mb-3">
+            <label class="form-label" for="sandbox-sim-language">Language</label>
+            <select class="form-select" id="sandbox-sim-language" name="language">
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+            </select>
+          </div>
+          <button class="btn btn-primary" type="submit">Simulate guest message</button>
         </form>
       </div>
     </div>

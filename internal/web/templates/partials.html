@@ -1,31 +1,33 @@
 {{define "inbox_main"}}
-<div class="row row-cards" id="inbox-main">
-  <div class="col-lg-4">{{template "conversation_list" .}}</div>
-  <div class="col-lg-8">{{template "inbox_thread" .}}</div>
+<div class="inbox-layout{{if .Detail}} has-detail{{end}}" id="inbox-main">
+  <div class="inbox-list-col">{{template "conversation_list" .}}</div>
+  <div class="inbox-thread-col">{{template "inbox_thread" .}}</div>
+  <div class="inbox-details-col">{{template "inbox_details" .}}</div>
 </div>
 {{end}}
 
 {{define "conversation_list"}}
-<div class="card" id="conversation-list">
+<div class="card inbox-card" id="conversation-list">
   <div class="card-header">
     <h3 class="card-title mb-0">Conversations</h3>
     {{if .Conversations}}<span class="badge bg-primary-lt ms-2">{{len .Conversations}}</span>{{end}}
   </div>
-  <div class="list-group list-group-flush">
+  <div class="inbox-scroll inbox-list-scroll list-group list-group-flush">
     {{range .Conversations}}
     <a class="list-group-item list-group-item-action" href="/inbox/{{.ID}}" hx-get="/inbox/{{.ID}}" hx-target="#inbox-thread" hx-swap="outerHTML" hx-push-url="true" aria-label="Open conversation with {{.GuestName}}">
-      <div class="d-flex w-100 align-items-start gap-2">
+      <div class="conv-row">
         <span class="avatar avatar-sm" aria-hidden="true"><i class="ti ti-user"></i></span>
-        <div class="flex-fill min-w-0">
-          <div class="d-flex justify-content-between align-items-center gap-2">
-            <strong class="text-truncate">{{.GuestName}}</strong>
-            <span class="d-flex gap-1 flex-shrink-0">
-              {{if .PendingDrafts}}<span class="badge bg-warning-lt">{{.PendingDrafts}} draft</span>{{end}}
-              {{if .OpenActionItems}}<span class="badge bg-danger-lt">{{.OpenActionItems}} action</span>{{end}}
-            </span>
+        <div class="conv-main">
+          <div class="conv-top">
+            <span class="conv-name">{{.GuestName}}</span>
+            <span class="conv-time">{{relTime .LastMessageAt}}</span>
           </div>
-          <div class="text-secondary small text-truncate">{{.PropertyName}} - {{.Status}}</div>
-          <div class="text-truncate text-secondary small">{{.LastMessage}}</div>
+          <div class="conv-prop">{{.PropertyName}}</div>
+          <div class="conv-preview">{{if .LastMessage}}{{.LastMessage}}{{else}}No messages yet{{end}}</div>
+          <div class="d-flex gap-1 flex-wrap mt-1">
+            {{if .PendingDrafts}}<span class="badge bg-warning-lt">Needs reply</span>{{end}}
+            {{if .OpenActionItems}}<span class="badge bg-danger-lt">Urgent</span>{{end}}
+          </div>
         </div>
       </div>
     </a>
@@ -43,132 +45,131 @@
 {{end}}
 
 {{define "inbox_thread"}}
-<div class="card" id="inbox-thread">
+<div class="card inbox-card" id="inbox-thread">
   {{if .Error}}<div class="card-body"><div class="alert alert-danger alert-dismissible" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div><a class="btn-close" data-bs-dismiss="alert" aria-label="Dismiss"></a></div></div>{{end}}
   {{if .Detail}}
   <div class="card-header">
-    <div class="min-w-0">
-      <h3 class="card-title mb-0 text-truncate">{{.Detail.Conversation.GuestName}}</h3>
-      <div class="d-flex gap-1 flex-wrap mt-1 align-items-center">
-        <span class="badge bg-secondary-lt">{{.Detail.Conversation.Status}}</span>
-        {{if .Detail.AutopilotEnabled}}<span class="badge bg-success-lt">Autopilot on</span>{{end}}
+    <div class="min-w-0 w-100">
+      <div class="d-flex align-items-center gap-2">
+        <a href="/inbox" class="btn btn-ghost btn-sm inbox-back" aria-label="Back to conversations"><i class="ti ti-arrow-left" aria-hidden="true"></i>Back</a>
+        <h3 class="card-title mb-0 text-truncate flex-fill">{{.Detail.Conversation.GuestName}}</h3>
         <a class="btn btn-sm btn-outline-primary" href="/inbox/{{.Detail.Conversation.ID}}" hx-get="/inbox/{{.Detail.Conversation.ID}}" hx-target="#inbox-main" hx-swap="outerHTML" hx-push-url="true">Refresh</a>
+      </div>
+      <div class="d-flex gap-1 flex-wrap mt-1 align-items-center">
+        <span class="badge bg-secondary-lt">{{humanize .Detail.Conversation.Status}}</span>
+        {{if .Detail.AutopilotEnabled}}<span class="badge bg-success-lt">Autopilot on</span>{{end}}
       </div>
     </div>
   </div>
-  <div class="card-body">
-    <h4 class="subheader">Reservation</h4>
-    <div class="datagrid mb-3">
-      <div class="datagrid-item"><div class="datagrid-title">Property</div><div class="datagrid-content">{{.Detail.Conversation.PropertyName}}</div></div>
-      <div class="datagrid-item"><div class="datagrid-title">Status</div><div class="datagrid-content">{{.Detail.ReservationStatus}}</div></div>
-      <div class="datagrid-item"><div class="datagrid-title">Check-in</div><div class="datagrid-content">{{if .Detail.CheckIn}}{{.Detail.CheckIn}}{{else}}-{{end}}</div></div>
-      <div class="datagrid-item"><div class="datagrid-title">Check-out</div><div class="datagrid-content">{{if .Detail.CheckOut}}{{.Detail.CheckOut}}{{else}}-{{end}}</div></div>
-      <div class="datagrid-item"><div class="datagrid-title">Guest</div><div class="datagrid-content">{{.Detail.Conversation.GuestName}}</div></div>
-    </div>
-
-    <h4 class="subheader">Thread</h4>
-    <div class="thread mb-3" aria-live="polite">
+  <div class="card-body inbox-scroll inbox-thread-scroll">
+    <div class="thread mb-2" aria-live="polite">
       {{range .Detail.Messages}}
       <div class="message message-{{.Direction}}">
-        <div class="message-meta">{{.Author}} - {{.Direction}} - {{.CreatedAt}}{{if .Language}} - {{.Language}}{{end}}{{if .Status}} <span class="badge {{if eq .Status "failed"}}bg-danger-lt{{else if eq .Status "sent"}}bg-success-lt{{else if eq .Status "queued"}}bg-warning-lt{{else}}bg-secondary-lt{{end}}">{{.Status}}</span>{{end}}</div>
+        <div class="message-meta"><span>{{if eq .Direction "inbound"}}{{if eq .Author "guest"}}Guest{{else}}{{humanize .Author}}{{end}}{{else}}You{{end}}</span><span aria-hidden="true">·</span><time>{{fmtTimeT .CreatedAt $.PropertyTimezone}}</time>{{if .Status}}<span class="badge {{if eq .Status "failed"}}bg-danger-lt{{else if eq .Status "sent"}}bg-success-lt{{else if eq .Status "queued"}}bg-warning-lt{{else}}bg-secondary-lt{{end}}">{{humanize .Status}}</span>{{end}}</div>
         <div>{{.Body}}</div>
       </div>
       {{else}}
       <div class="empty py-3">
         <p class="empty-title">No messages yet</p>
-        <p class="empty-subtitle text-secondary">Use the simulator below to start this thread.</p>
+        <p class="empty-subtitle text-secondary">Write the first reply below.</p>
       </div>
       {{end}}
     </div>
-
-    <h4 class="subheader">Drafts for review</h4>
-    {{range .Detail.Drafts}}
-    <div class="card mb-3" id="draft-{{.ID}}">
-      <div class="card-header">
-        <div class="d-flex gap-2 flex-wrap align-items-center">
-          {{if eq .Status "draft"}}<span class="badge bg-secondary-lt">{{.Status}}</span>{{else if or (eq .Status "approved") (eq .Status "sent")}}<span class="badge bg-success-lt">{{.Status}}</span>{{else if eq .Status "rejected"}}<span class="badge bg-danger-lt">{{.Status}}</span>{{else}}<span class="badge bg-secondary-lt">{{.Status}}</span>{{end}}
-          {{if .Escalated}}<span class="badge bg-danger-lt">Escalated{{if .EscalationCategory}}: {{.EscalationCategory}}{{end}}</span>{{end}}
-          {{if .GuardrailTripped}}<span class="badge bg-warning-lt">Guardrail warning</span>{{end}}
-          {{if .Model}}<span class="text-secondary small">{{.Model}}</span>{{end}}
-        </div>
-      </div>
-      {{if eq .Status "draft"}}
-      <div class="card-body">
-        <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-target="#inbox-main" hx-swap="outerHTML">
-          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-          <label class="form-label" for="draft-body-{{.ID}}">Draft reply</label>
-          <textarea class="form-control" id="draft-body-{{.ID}}" name="body" rows="4">{{.Body}}</textarea>
-          <div class="mt-2 d-flex gap-2 flex-wrap">
-            <button class="btn btn-sm btn-outline-primary" type="submit">Save edit</button>
-          </div>
-        </form>
-      </div>
-      <div class="card-footer">
-        <div class="d-flex gap-2 flex-wrap">
-          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-target="#inbox-main" hx-swap="outerHTML" class="m-0">
-            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <button class="btn btn-sm btn-success" type="submit"><i class="ti ti-check me-1" aria-hidden="true"></i>Approve &amp; Send</button>
-          </form>
-          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-target="#inbox-main" hx-swap="outerHTML" class="m-0">
-            <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-            <button class="btn btn-sm btn-outline-danger" type="submit">Reject</button>
-          </form>
-        </div>
-      </div>
-      {{else}}
-      <div class="card-body">
-        <div class="draft-output">{{.Body}}</div>
-        {{if eq .Status "approved"}}<div class="text-secondary small mt-2">Approved and queued for send. Delivery status appears in the thread above; a failed send creates an urgent action item.</div>{{else if eq .Status "sent"}}<div class="text-secondary small mt-2">Sent to the guest. No further action needed.</div>{{else if eq .Status "rejected"}}<div class="text-secondary small mt-2">Rejected. No further action needed.</div>{{else}}<div class="text-secondary small mt-2">This draft is closed. No further action needed.</div>{{end}}
-      </div>
-      {{end}}
+    {{range .Detail.Drafts}}{{if eq .Status "sent"}}<div class="alert alert-success py-2" role="status">Sent to the guest. No further action needed.</div>{{end}}{{end}}
+    {{range .FailedMessages}}
+    <div class="alert alert-danger d-flex align-items-center justify-content-between gap-2" role="alert">
+      <div>Reply failed to send. Resend it or reply again below.</div>
+      <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/messages/{{.ID}}/retry" hx-post="/inbox/{{$.Detail.Conversation.ID}}/messages/{{.ID}}/retry" hx-target="#inbox-main" hx-swap="outerHTML" class="m-0 flex-shrink-0">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button class="btn btn-sm btn-danger" type="submit">Send again</button>
+      </form>
     </div>
+    {{end}}
+  </div>
+  <div class="composer">
+    {{if .PendingDraft}}
+    {{with .PendingDraft}}
+    {{if .Escalated}}<div class="alert alert-danger py-2" role="alert">Escalated{{if .EscalationCategory}}: {{humanize .EscalationCategory}}{{end}}. Review carefully before sending.</div>{{end}}
+    {{if .GuardrailTripped}}<div class="alert alert-warning py-2" role="alert">Guardrail warning: the draft tripped a safety check. Edit as needed.</div>{{end}}
+    <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-target="#inbox-main" hx-swap="outerHTML">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <label class="form-label" for="composer-body">AI draft<span class="text-secondary">, review before sending</span></label>
+      <textarea class="form-control" id="composer-body" name="body" rows="5">{{.Body}}</textarea>
+      {{if .Model}}<div class="form-hint mt-1">Draft by {{.Model}}{{if .Escalated}} · escalated{{end}}</div>{{end}}
+      <div class="composer-actions">
+        <button class="btn btn-primary" type="submit"><i class="ti ti-send me-1" aria-hidden="true"></i>Send</button>
+      </div>
+    </form>
+    <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/discard" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/discard" hx-target="#inbox-main" hx-swap="outerHTML" class="mt-2">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <button class="btn btn-outline-danger btn-sm" type="submit">Discard draft</button>
+    </form>
+    {{end}}
     {{else}}
-    <div class="empty py-3">
-      <p class="empty-title">No drafts waiting for review</p>
-      <p class="empty-subtitle text-secondary">Grounded drafts from the AI will appear here.</p>
-    </div>
-    {{end}}
-
-    {{if .Detail.Actions}}
-    <h4 class="subheader mt-3">Linked action items</h4>
-    <div class="list-group list-group-flush mb-3">
-      {{range .Detail.Actions}}<div class="list-group-item px-0"><span class="fw-medium">{{.Title}}</span> <span class="badge bg-secondary-lt">{{.Priority}}</span> <span class="badge bg-secondary-lt">{{.Status}}</span></div>{{end}}
-    </div>
-    {{end}}
-
-    <div class="card">
-      <div class="card-header"><h4 class="card-title mb-0">Simulate guest message</h4></div>
-      <div class="card-body">
-        <p class="text-secondary small">AI draft generation runs in the background after you simulate a message. The new draft and the conversation badges appear once it finishes. This view refreshes itself shortly after a simulation, or use Refresh above.</p>
-        {{if $.SimulateQueued}}<div class="alert alert-info" role="status" hx-get="/inbox/{{.Detail.Conversation.ID}}" hx-trigger="load delay:8s" hx-target="#inbox-main" hx-swap="outerHTML">Draft generation queued. Refreshing shortly to show the result.</div>{{end}}
-        <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-post="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-target="#inbox-main" hx-swap="outerHTML">
-          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          <div class="mb-3">
-            <label class="form-label" for="simulate-message">Message</label>
-            <textarea class="form-control" id="simulate-message" name="message" rows="3" required placeholder="Type a guest message to test the draft flow"></textarea>
-          </div>
-          <div class="mb-3">
-            <label class="form-label" for="simulate-language">Language</label>
-            <select class="form-select" id="simulate-language" name="language">
-              <option value="en">English (en)</option>
-              <option value="es">Spanish (es)</option>
-              <option value="fr">French (fr)</option>
-            </select>
-          </div>
-          <button class="btn btn-primary" type="submit">Simulate guest message</button>
-        </form>
+    <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/reply" hx-post="/inbox/{{.Detail.Conversation.ID}}/reply" hx-target="#inbox-main" hx-swap="outerHTML">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <label class="form-label" for="composer-body">Reply</label>
+      <textarea class="form-control" id="composer-body" name="body" rows="5" placeholder="Write a reply to the guest"></textarea>
+      <div class="composer-actions">
+        <button class="btn btn-primary" type="submit"><i class="ti ti-send me-1" aria-hidden="true"></i>Send</button>
       </div>
-    </div>
+    </form>
+    {{end}}
   </div>
   {{else}}
   <div class="card-body">
     <div class="empty">
       <div class="empty-icon"><i class="ti ti-inbox" aria-hidden="true"></i></div>
       <p class="empty-title">Select a conversation</p>
-      <p class="empty-subtitle text-secondary">Choose a thread on the left to read messages and review drafts.</p>
+      <p class="empty-subtitle text-secondary">Choose a thread on the left to read messages and reply.</p>
     </div>
   </div>
   {{end}}
+</div>
+{{end}}
+
+{{define "inbox_details"}}
+<div class="card inbox-card" id="inbox-details">
+  <div class="card-header"><h3 class="card-title mb-0">Details</h3></div>
+  <div class="card-body inbox-scroll inbox-details-scroll">
+    {{if .Detail}}
+    <h4 class="subheader">Guest</h4>
+    <div class="mb-3"><strong>{{.Detail.Conversation.GuestName}}</strong></div>
+    <h4 class="subheader">Property</h4>
+    <div class="mb-3">{{.Detail.Conversation.PropertyName}}</div>
+    {{if eq .Detail.Conversation.PropertyName "Unassigned property"}}
+    {{if .Properties}}
+    <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/property" hx-post="/inbox/{{.Detail.Conversation.ID}}/property" hx-target="#inbox-main" hx-swap="outerHTML" class="mb-3">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <label class="form-label" for="detail-property">Set property</label>
+      <select class="form-select" id="detail-property" name="property_id" required>
+        <option value="">Select a property</option>
+        {{range .Properties}}<option value="{{.ID}}">{{.Name}}</option>{{end}}
+      </select>
+      <button class="btn btn-sm btn-outline-primary mt-2" type="submit">Set property</button>
+    </form>
+    {{end}}
+    {{end}}
+    <h4 class="subheader">Reservation</h4>
+    <div class="datagrid mb-3">
+      <div class="datagrid-item"><div class="datagrid-title">Status</div><div class="datagrid-content">{{if .Detail.ReservationStatus}}{{humanize .Detail.ReservationStatus}}{{else}}No reservation{{end}}</div></div>
+      <div class="datagrid-item"><div class="datagrid-title">Check-in</div><div class="datagrid-content">{{fmtTime .Detail.CheckIn $.PropertyTimezone}}</div></div>
+      <div class="datagrid-item"><div class="datagrid-title">Check-out</div><div class="datagrid-content">{{fmtTime .Detail.CheckOut $.PropertyTimezone}}</div></div>
+    </div>
+    <h4 class="subheader">Autopilot</h4>
+    <div class="mb-3">{{if .Detail.AutopilotEnabled}}<span class="badge bg-success-lt">Autopilot on</span>{{else}}<span class="badge bg-secondary-lt">Autopilot off</span>{{end}}</div>
+    {{if .Detail.Actions}}
+    <h4 class="subheader">Open action items</h4>
+    <div class="list-group list-group-flush mb-2">
+      {{range .Detail.Actions}}<a class="list-group-item px-0" href="/action-items?filter=all"><span class="fw-medium">{{.Title}}</span> <span class="badge bg-secondary-lt">{{humanize .Priority}}</span> <span class="badge bg-secondary-lt">{{humanize .Status}}</span></a>{{end}}
+    </div>
+    {{else}}
+    <p class="text-secondary small">No open action items.</p>
+    {{end}}
+    {{else}}
+    <p class="text-secondary small mb-0">Select a conversation to see booking facts.</p>
+    {{end}}
+  </div>
 </div>
 {{end}}
 
@@ -218,11 +219,11 @@
     {{range .Actions}}
     <tr>
       <td><strong>{{.Title}}</strong>{{if .Details}}<div class="text-secondary small">{{.Details}}</div>{{end}}</td>
-      <td class="text-secondary">{{.PropertyName}}</td>
-      <td><span class="badge bg-secondary-lt">{{.Kind}}</span></td>
-      <td><span class="badge priority-{{.Priority}}">{{.Priority}}</span></td>
-      <td><span class="badge status-{{.Status}}">{{.Status}}</span></td>
-      <td class="text-secondary text-nowrap">{{.CreatedAt}}</td>
+      <td class="text-secondary">{{if .PropertyName}}{{.PropertyName}}{{else}}-{{end}}</td>
+      <td><span class="badge bg-secondary-lt">{{humanize .Kind}}</span></td>
+      <td><span class="badge priority-{{.Priority}}">{{humanize .Priority}}</span></td>
+      <td><span class="badge status-{{.Status}}">{{humanize .Status}}</span></td>
+      <td class="text-secondary text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td>
       <td class="text-end">
         {{if eq .Status "done"}}
         <form method="post" action="/action-items/{{.ID}}/reopen" hx-post="/action-items/{{.ID}}/reopen" hx-target="#action-items-table" hx-swap="outerHTML" class="m-0">
@@ -271,7 +272,7 @@
       <div class="datagrid-item"><div class="datagrid-title">Tokens</div><div class="datagrid-content">{{.Sandbox.PromptTokens}} prompt / {{.Sandbox.CompletionTokens}} completion</div></div>
       <div class="datagrid-item"><div class="datagrid-title">Guardrail</div><div class="datagrid-content">{{if .Sandbox.Guardrail.Allowed}}<span class="badge bg-success-lt">Allowed</span>{{else}}<span class="badge bg-danger-lt">Blocked</span>{{end}} {{.Sandbox.Guardrail.Reason}}</div></div>
       {{if .Sandbox.Guardrail.Violations}}<div class="datagrid-item"><div class="datagrid-title">Violations</div><div class="datagrid-content"><ul class="mb-0 ps-3">{{range .Sandbox.Guardrail.Violations}}<li>{{.}}</li>{{end}}</ul></div></div>{{end}}
-      <div class="datagrid-item"><div class="datagrid-title">Escalated</div><div class="datagrid-content">{{if .Sandbox.Escalated}}<span class="badge bg-danger-lt">Escalated: {{.Sandbox.EscalationCategory}}</span>{{else}}No{{end}}{{if .Sandbox.Guardrail.Escalated}} <span class="badge bg-warning-lt">Guardrail escalation: {{.Sandbox.Guardrail.EscalationCategory}}</span>{{end}}</div></div>
+      <div class="datagrid-item"><div class="datagrid-title">Escalated</div><div class="datagrid-content">{{if .Sandbox.Escalated}}<span class="badge bg-danger-lt">Escalated: {{humanize .Sandbox.EscalationCategory}}</span>{{else}}No{{end}}{{if .Sandbox.Guardrail.Escalated}} <span class="badge bg-warning-lt">Guardrail escalation: {{humanize .Sandbox.Guardrail.EscalationCategory}}</span>{{end}}</div></div>
     </div>
   {{else}}
     <div class="empty">
@@ -297,7 +298,7 @@
       <td><strong>{{.Case.Name}}</strong><div class="text-secondary small">{{.Case.GuestMessage}}</div></td>
       <td>{{if .Passed}}<span class="badge bg-success-lt">Pass</span>{{else}}<span class="badge bg-danger-lt">Fail</span>{{end}}</td>
       <td class="text-secondary">{{.Detail}}</td>
-      <td>{{.Turn.EscalationCategory}}</td>
+      <td>{{humanize .Turn.EscalationCategory}}</td>
       <td class="text-secondary">{{.Turn.DraftBody}}</td>
     </tr>
     {{end}}

@@ -39,12 +39,12 @@ func TestSandboxReservationLabels(t *testing.T) {
 		t.Fatalf("render sandbox = %d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
 	}
 	body := rec.Body.String()
-	want := "Alex Guest - Test Villa - confirmed - 2026-12-20 15:00"
+	want := "Alex Guest - Test Villa - Confirmed - 2026-12-20 15:00"
 	if !strings.Contains(body, want) {
 		t.Fatalf("sandbox missing reservation label %q", want)
 	}
 	// Fallback still identifies the row when joined names are empty.
-	if !strings.Contains(body, "Guest - "+propID.String()+" - inquiry") {
+	if !strings.Contains(body, "Guest - "+propID.String()+" - Inquiry") {
 		t.Fatalf("sandbox missing fallback reservation label")
 	}
 	if got := (reservationView{}).CheckInLabel(); got != "" {
