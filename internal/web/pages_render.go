@@ -24,6 +24,9 @@ type dashboardData struct {
 
 	Conversations []workflow.ConversationSummary
 	Detail        *workflow.ConversationDetail
+	// SimulateQueued marks a just-simulated thread so the template can
+	// offer a one-shot delayed refresh while the draft job runs.
+	SimulateQueued bool
 
 	Properties      []propertyView
 	Property        *propertyView

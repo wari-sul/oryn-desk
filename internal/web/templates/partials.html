@@ -49,9 +49,10 @@
   <div class="card-header">
     <div class="min-w-0">
       <h3 class="card-title mb-0 text-truncate">{{.Detail.Conversation.GuestName}}</h3>
-      <div class="d-flex gap-1 flex-wrap mt-1">
+      <div class="d-flex gap-1 flex-wrap mt-1 align-items-center">
         <span class="badge bg-secondary-lt">{{.Detail.Conversation.Status}}</span>
         {{if .Detail.AutopilotEnabled}}<span class="badge bg-success-lt">Autopilot on</span>{{end}}
+        <a class="btn btn-sm btn-outline-primary" href="/inbox/{{.Detail.Conversation.ID}}" hx-get="/inbox/{{.Detail.Conversation.ID}}" hx-target="#inbox-main" hx-swap="outerHTML" hx-push-url="true">Refresh</a>
       </div>
     </div>
   </div>
@@ -93,7 +94,7 @@
       </div>
       {{if eq .Status "draft"}}
       <div class="card-body">
-        <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-target="#inbox-thread" hx-swap="outerHTML">
+        <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-target="#inbox-main" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <label class="form-label" for="draft-body-{{.ID}}">Draft reply</label>
           <textarea class="form-control" id="draft-body-{{.ID}}" name="body" rows="4">{{.Body}}</textarea>
@@ -104,11 +105,11 @@
       </div>
       <div class="card-footer">
         <div class="d-flex gap-2 flex-wrap">
-          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-target="#inbox-thread" hx-swap="outerHTML" class="m-0">
+          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/approve" hx-target="#inbox-main" hx-swap="outerHTML" class="m-0">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <button class="btn btn-sm btn-success" type="submit"><i class="ti ti-check me-1" aria-hidden="true"></i>Approve &amp; Send</button>
           </form>
-          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-target="#inbox-thread" hx-swap="outerHTML" class="m-0">
+          <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/reject" hx-target="#inbox-main" hx-swap="outerHTML" class="m-0">
             <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
             <button class="btn btn-sm btn-outline-danger" type="submit">Reject</button>
           </form>
@@ -138,7 +139,9 @@
     <div class="card">
       <div class="card-header"><h4 class="card-title mb-0">Simulate guest message</h4></div>
       <div class="card-body">
-        <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-post="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-target="#inbox-thread" hx-swap="outerHTML">
+        <p class="text-secondary small">AI draft generation runs in the background after you simulate a message. The new draft and the conversation badges appear once it finishes. This view refreshes itself shortly after a simulation, or use Refresh above.</p>
+        {{if $.SimulateQueued}}<div class="alert alert-info" role="status" hx-get="/inbox/{{.Detail.Conversation.ID}}" hx-trigger="load delay:8s" hx-target="#inbox-main" hx-swap="outerHTML">Draft generation queued. Refreshing shortly to show the result.</div>{{end}}
+        <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-post="/inbox/{{.Detail.Conversation.ID}}/simulate" hx-target="#inbox-main" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <div class="mb-3">
             <label class="form-label" for="simulate-message">Message</label>

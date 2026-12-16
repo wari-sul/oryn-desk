@@ -34,7 +34,7 @@
             {{if .Reservations}}
             <select class="form-select" id="reservation_id" name="reservation_id">
               <option value="">Select a reservation</option>
-              {{range .Reservations}}<option value="{{.ID}}"{{if eq .ID.String $.SandboxInput.ReservationID}} selected{{end}}>{{.Status}} - {{.PropertyID}}</option>{{end}}
+              {{range .Reservations}}<option value="{{.ID}}"{{if eq .ID.String $.SandboxInput.ReservationID}} selected{{end}}>{{if .GuestName}}{{.GuestName}}{{else}}Guest{{end}} - {{if .PropertyName}}{{.PropertyName}}{{else}}{{.PropertyID}}{{end}} - {{.Status}}{{if .CheckInLabel}} - {{.CheckInLabel}}{{end}}</option>{{end}}
             </select>
             {{else}}
             <input class="form-control" id="reservation_id" name="reservation_id" value="{{.SandboxInput.ReservationID}}" placeholder="Reservation UUID">

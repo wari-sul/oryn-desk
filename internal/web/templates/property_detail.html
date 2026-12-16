@@ -62,11 +62,12 @@
       <div class="card-header"><h3 class="card-title mb-0">Access and check-in window</h3></div>
       <div class="card-body">
         <p class="text-secondary small">Door codes and Wi-Fi credentials are released only for confirmed reservations inside the pre-check-in window.</p>
-        <form method="post" action="/properties/{{.Property.ID}}/access">
-          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          {{with .Property}}
+        {{with .Principal}}{{if or (eq .Role "owner") (eq .Role "manager")}}
+        <form method="post" action="/properties/{{$.Property.ID}}/access">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          {{with $.Property}}
           <div class="mb-3"><label class="form-label" for="wifi_name">Wi-Fi name</label><input class="form-control" id="wifi_name" name="wifi_name" value="{{.WifiName}}" autocomplete="off"></div>
-          <div class="mb-3"><label class="form-label" for="wifi_password">Wi-Fi password</label><input class="form-control" id="wifi_password" name="wifi_password" type="password" autocomplete="off" value="{{.WifiPassword}}"></div>
+          <div class="mb-3"><label class="form-label" for="wifi_password">Wi-Fi password</label><input class="form-control" id="wifi_password" name="wifi_password" type="password" autocomplete="off" placeholder="Leave blank to keep current password"><div class="form-hint">Leave blank to keep the current password.</div></div>
           <div class="mb-3"><label class="form-label" for="door_code">Door code</label><input class="form-control" id="door_code" name="door_code" autocomplete="off" value="{{.DoorCode}}"></div>
           <div class="mb-3"><label class="form-label" for="access_instructions">Access instructions</label><textarea class="form-control" id="access_instructions" name="access_instructions" rows="3">{{.AccessInstructions}}</textarea></div>
           <div class="row">
@@ -77,6 +78,16 @@
           {{end}}
           <button class="btn btn-primary" type="submit">Save access settings</button>
         </form>
+        {{else}}
+        <div class="alert alert-secondary" role="note">Access credentials are restricted to owners and managers. Door codes, Wi-Fi credentials, and access instructions are not shown to agents.</div>
+        {{with $.Property}}
+        <div class="datagrid">
+          <div class="datagrid-item"><div class="datagrid-title">Check-in time</div><div class="datagrid-content">{{.CheckInTime}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Check-out time</div><div class="datagrid-content">{{.CheckOutTime}}</div></div>
+          <div class="datagrid-item"><div class="datagrid-title">Pre-check-in window (hours)</div><div class="datagrid-content">{{.PreCheckinWindowHours}}</div></div>
+        </div>
+        {{end}}
+        {{end}}{{end}}
       </div>
     </div>
   </div>

@@ -1,10 +1,13 @@
 package web
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
+
+	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
 
 func (s *Server) requirePrincipal(w http.ResponseWriter, r *http.Request) *Principal {
@@ -75,10 +78,19 @@ func (s *Server) inboxDetailPage(w http.ResponseWriter, r *http.Request) {
 	if detail, err := s.inbox.GetConversation(r.Context(), p.TenantID, id); err == nil {
 		d := detail
 		data.Detail = &d
+	} else if errors.Is(err, workflow.ErrNotFound) && !isHTMX(r) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
 	} else {
 		data.Error = "Conversation is unavailable right now."
 	}
 	if isHTMX(r) {
+		// Refresh targets ask for the full main region; plain thread
+		// navigation keeps the narrower thread swap.
+		if r.Header.Get("HX-Target") == "inbox-main" {
+			s.renderPartial(w, r, "inbox_main", data)
+			return
+		}
 		s.renderPartial(w, r, "inbox_thread", data)
 		return
 	}
@@ -124,7 +136,8 @@ func (s *Server) inboxSimulate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
-	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+	data.SimulateQueued = true
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_main", data)
 }
 
 // requireDraftInConversation fails closed unless draftID belongs to convID.
@@ -172,7 +185,7 @@ func (s *Server) inboxDraftEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
-	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_main", data)
 }
 
 func (s *Server) inboxDraftApprove(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +209,7 @@ func (s *Server) inboxDraftApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
-	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_main", data)
 }
 
 func (s *Server) inboxDraftReject(w http.ResponseWriter, r *http.Request) {
@@ -220,5 +233,5 @@ func (s *Server) inboxDraftReject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
-	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
+	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_main", data)
 }
