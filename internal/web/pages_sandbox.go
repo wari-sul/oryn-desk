@@ -123,18 +123,7 @@ func (s *Server) sandboxRun(w http.ResponseWriter, r *http.Request) {
 	propCtx.HostTone = tone
 	propCtx.GuestLanguage = lang
 	// Sandbox scenario toggle: never expose access details outside the window.
-	if withinWindow {
-		propCtx.AccessEligible = true
-		if propCtx.AccessDeniedReason == "outside pre-check-in window (sandbox scenario)" {
-			propCtx.AccessDeniedReason = ""
-		}
-	} else {
-		propCtx.AccessEligible = false
-		propCtx.AccessDeniedReason = "outside pre-check-in window (sandbox scenario)"
-		propCtx.DoorCode = ""
-		propCtx.WifiPassword = ""
-		propCtx.AccessInstructions = ""
-	}
+	propCtx = s.applySandboxWindow(r.Context(), p.TenantID, propertyID, propCtx, withinWindow)
 
 	req := ai.TurnRequest{
 		TenantID:      p.TenantID,
@@ -160,6 +149,71 @@ func (s *Server) sandboxRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.renderDashboard(w, r, "sandbox.html", data)
+}
+
+// sandboxAccessProvider is implemented by knowledge services that can
+// return raw property access fields for sandbox simulation.
+type sandboxAccessProvider interface {
+	SandboxAccessDetails(ctx context.Context, tenantID, propertyID uuid.UUID) (knowledge.AccessDetails, error)
+}
+
+// applySandboxWindow adjusts access fields for a sandbox turn only. Inside
+// the simulated window it fills empty fields from the property record even
+// when the assembled context was redacted (outside window or inquiry).
+// Outside it clears every access field.
+func (s *Server) applySandboxWindow(ctx context.Context, tenantID, propertyID uuid.UUID, pc knowledge.PropertyContext, within bool) knowledge.PropertyContext {
+	if !within {
+		pc.AccessEligible = false
+		pc.AccessDeniedReason = "outside pre-check-in window (sandbox scenario)"
+		pc.DoorCode = ""
+		pc.WifiName = ""
+		pc.WifiPassword = ""
+		pc.AccessInstructions = ""
+		return pc
+	}
+	pc.AccessEligible = true
+	pc.AccessDeniedReason = ""
+	if propertyID == uuid.Nil {
+		return pc
+	}
+	details, ok := s.sandboxAccessDetails(ctx, tenantID, propertyID)
+	if !ok {
+		return pc
+	}
+	if pc.DoorCode == "" {
+		pc.DoorCode = details.DoorCode
+	}
+	if pc.WifiName == "" {
+		pc.WifiName = details.WifiName
+	}
+	if pc.WifiPassword == "" {
+		pc.WifiPassword = details.WifiPassword
+	}
+	if pc.AccessInstructions == "" {
+		pc.AccessInstructions = details.AccessInstructions
+	}
+	return pc
+}
+
+func (s *Server) sandboxAccessDetails(ctx context.Context, tenantID, propertyID uuid.UUID) (knowledge.AccessDetails, bool) {
+	if provider, ok := s.knowledge.(sandboxAccessProvider); ok {
+		if details, err := provider.SandboxAccessDetails(ctx, tenantID, propertyID); err == nil {
+			return details, true
+		}
+	}
+	if s.pool == nil {
+		return knowledge.AccessDetails{}, false
+	}
+	prop, err := s.getProperty(ctx, tenantID, propertyID)
+	if err != nil || prop == nil {
+		return knowledge.AccessDetails{}, false
+	}
+	return knowledge.AccessDetails{
+		DoorCode:           prop.DoorCode,
+		WifiName:           prop.WifiName,
+		WifiPassword:       prop.WifiPassword,
+		AccessInstructions: prop.AccessInstructions,
+	}, true
 }
 
 func (s *Server) sandboxEval(w http.ResponseWriter, r *http.Request) {

@@ -52,6 +52,15 @@ type PropertyContext struct {
 	HouseRules         string
 }
 
+// AccessDetails holds raw property access fields. Sandbox simulation only:
+// production paths must use the AssembleContext access gate.
+type AccessDetails struct {
+	DoorCode           string
+	WifiName           string
+	WifiPassword       string
+	AccessInstructions string
+}
+
 // Service is the knowledge read/write contract.
 type Service interface {
 	GetBundle(ctx context.Context, tenantID, propertyID uuid.UUID) (KnowledgeBundle, error)

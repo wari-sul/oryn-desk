@@ -20,9 +20,11 @@ import (
 	"golang.org/x/crypto/argon2"
 
 	"github.com/wari-sul/oryn-desk/internal/config"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/store"
 	"github.com/wari-sul/oryn-desk/internal/store/storetest"
 	"github.com/wari-sul/oryn-desk/internal/web"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
 
 // Mutation check (manual, compiling): temporarily change the CSRF guard
@@ -527,5 +529,181 @@ func TestHandleSwitchTenantHandler(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Header().Get("HX-Redirect") != "/inbox" {
 		t.Fatalf("HTMX switch = %d hx-redirect=%q, want /inbox", rec.Code, rec.Header().Get("HX-Redirect"))
+	}
+}
+
+// Seeded tenant A property 1 carries wifi Harborlight-4B / surf-wave-94 /
+// door 4829# and form knowledge with trash + early_checkin keys the
+// template does not submit.
+func TestPropertyDetailRedactionAccessAndKnowledge(t *testing.T) {
+	e := setupAuthEnv(t, storetest.SuperuserOwner)
+	mockSyncSvc := &mockSync{}
+	srv, err := web.NewServer(web.Deps{
+		Config:    config.Config{MockPMSEnabled: true},
+		Pool:      e.pool,
+		Auth:      e.auth,
+		Knowledge: knowledge.NewService(e.pool),
+		Sync:      mockSyncSvc,
+		Audit:     workflow.NewAuditService(e.pool),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+	propPath := "/properties/" + store.SeedPropertyID.String()
+
+	login := func(email, password string) (*web.Principal, string) {
+		t.Helper()
+		p, token, err := e.auth.Login(e.ctx, email, password)
+		if err != nil {
+			t.Fatalf("login %s: %v", email, err)
+		}
+		return p, token
+	}
+	get := func(p *web.Principal, token, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("GET", "http://example.com"+path, nil)
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: token})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	post := func(p *web.Principal, token, path string, form url.Values) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("POST", "http://example.com"+path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://example.com")
+		req.Header.Set("X-CSRF-Token", p.CSRFToken)
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: token})
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	ownerP, ownerTok := login("owner@demo.oryn.local", "demo-password")
+	agentP, agentTok := login("agent@demo.oryn.local", "manager-password")
+	if agentP.Role != "agent" {
+		t.Fatalf("agent principal role=%q, want agent", agentP.Role)
+	}
+
+	// Owner sees door code, Wi-Fi name, and instructions, but the Wi-Fi
+	// password is never echoed into GET HTML.
+	rec := get(ownerP, ownerTok, propPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner detail = %d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"4829#", "Harborlight-4B", "Schlage keypad"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("owner detail missing %q", want)
+		}
+	}
+	if strings.Contains(body, "surf-wave-94") {
+		t.Fatalf("owner detail echoes the Wi-Fi password")
+	}
+
+	// Agent sees none of the credential fields.
+	rec = get(agentP, agentTok, propPath)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("agent detail = %d", rec.Code)
+	}
+	body = rec.Body.String()
+	for _, secret := range []string{"4829#", "Harborlight-4B", "surf-wave-94", "Schlage keypad"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("agent detail leaks %q", secret)
+		}
+	}
+
+	// Access update with a blank Wi-Fi password preserves the stored
+	// password and writes a value-free audit entry.
+	form := url.Values{
+		"wifi_name": {"NewWifi"}, "wifi_password": {""}, "door_code": {"1111"},
+		"access_instructions": {"New instructions"}, "pre_checkin_window_hours": {"12"},
+		"check_in_time": {"16:00"}, "check_out_time": {"10:00"},
+	}
+	rec = post(ownerP, ownerTok, propPath+"/access", form)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("access update = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var wifiName, wifiPassword string
+	err = store.WithTenantTx(e.ctx, e.pool, store.SeedTenantA, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT wifi_name, wifi_password FROM properties WHERE id = $1`, store.SeedPropertyID).Scan(&wifiName, &wifiPassword)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wifiName != "NewWifi" || wifiPassword != "surf-wave-94" {
+		t.Fatalf("property after access update = wifi=%q pass=%q, want NewWifi preserved-pass", wifiName, wifiPassword)
+	}
+	auditSvc := workflow.NewAuditService(e.pool)
+	entries, err := auditSvc.ListAudit(e.ctx, store.SeedTenantA, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var auditMeta string
+	for _, en := range entries {
+		if en.Action == "property.access.update" && en.Target == store.SeedPropertyID.String() {
+			auditMeta = string(en.Metadata)
+		}
+	}
+	if auditMeta == "" {
+		t.Fatalf("no property.access.update audit entry in %d entries", len(entries))
+	}
+	if strings.Contains(auditMeta, "surf-wave-94") || strings.Contains(auditMeta, "1111") || strings.Contains(auditMeta, "NewWifi") {
+		t.Fatalf("audit metadata contains secret values: %s", auditMeta)
+	}
+
+	// Validation rejects bad times and oversized windows.
+	for name, bad := range map[string]url.Values{
+		"bad check-in":   {"check_in_time": {"25:00"}},
+		"bad check-out":  {"check_out_time": {"10:60"}},
+		"window too big": {"pre_checkin_window_hours": {"721"}},
+	} {
+		rec = post(ownerP, ownerTok, propPath+"/access", bad)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s = %d, want 400", name, rec.Code)
+		}
+	}
+
+	// Import triggers a real sync for the linked integration and does
+	// not overwrite pms_import knowledge with a placeholder.
+	rec = post(ownerP, ownerTok, propPath+"/knowledge/import", url.Values{})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("knowledge import = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if mockSyncSvc.calls != 1 {
+		t.Fatalf("sync calls=%d, want 1", mockSyncSvc.calls)
+	}
+	var importFields string
+	err = store.WithTenantTx(e.ctx, e.pool, store.SeedTenantA, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT fields::text FROM property_knowledge WHERE property_id = $1 AND source = 'pms_import'`, store.SeedPropertyID).Scan(&importFields)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(importFields, "Sunny Loft at 120 Harbor Walk") || strings.Contains(importFields, `"source": "pms_import"`) || strings.Contains(importFields, `"source":"pms_import"`) {
+		t.Fatalf("pms_import knowledge corrupted: %s", importFields)
+	}
+
+	// Structured form save merges: submitted quiet_hours updates while
+	// unsubmitted trash/early_checkin/parking keys survive.
+	rec = post(ownerP, ownerTok, propPath+"/knowledge/form", url.Values{"quiet_hours": {"23:00-07:00"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("knowledge form = %d body=%s", rec.Code, rec.Body.String())
+	}
+	bundle, err := knowledge.NewService(e.pool).GetBundle(e.ctx, store.SeedTenantA, store.SeedPropertyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var formFields string
+	for _, item := range bundle.Items {
+		if item.Source == "form" {
+			formFields = string(item.Fields)
+		}
+	}
+	for _, want := range []string{"23:00-07:00", "Bag trash and take it to the chute", "Early check-in fee is $35", "One assigned spot in the Harbor Walk garage"} {
+		if !strings.Contains(formFields, want) {
+			t.Fatalf("merged form fields missing %q: %s", want, formFields)
+		}
 	}
 }

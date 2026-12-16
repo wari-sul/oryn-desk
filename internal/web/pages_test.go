@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,22 +54,38 @@ func agentPrincipal() *web.Principal {
 
 // Mocks
 
-type mockAuth struct{}
+type mockAuth struct {
+	fail    bool
+	block   chan struct{}
+	entered chan struct{}
+}
 
-func (mockAuth) Login(context.Context, string, string) (*web.Principal, string, error) {
+func (m *mockAuth) Login(context.Context, string, string) (*web.Principal, string, error) {
+	if m != nil && m.block != nil {
+		if m.entered != nil {
+			select {
+			case m.entered <- struct{}{}:
+			default:
+			}
+		}
+		<-m.block
+	}
+	if m != nil && m.fail {
+		return nil, "", web.ErrInvalidCredentials
+	}
 	return ownerPrincipal(), "tok", nil
 }
-func (mockAuth) PrincipalForToken(context.Context, string) (*web.Principal, error) {
+func (m *mockAuth) PrincipalForToken(context.Context, string) (*web.Principal, error) {
 	return ownerPrincipal(), nil
 }
-func (mockAuth) Logout(context.Context, string) error { return nil }
-func (mockAuth) ListMemberships(context.Context, uuid.UUID) ([]web.MembershipInfo, error) {
+func (m *mockAuth) Logout(context.Context, string) error { return nil }
+func (m *mockAuth) ListMemberships(context.Context, uuid.UUID) ([]web.MembershipInfo, error) {
 	return []web.MembershipInfo{
 		{TenantID: testTenantID, TenantName: "Demo Homes", TenantSlug: "demo-homes", Role: "owner"},
 		{TenantID: uuid.MustParse("88888888-8888-4888-8888-888888888888"), TenantName: "Second Homes", TenantSlug: "second-homes", Role: "manager"},
 	}, nil
 }
-func (mockAuth) SwitchTenant(context.Context, string, uuid.UUID) (*web.Principal, string, error) {
+func (m *mockAuth) SwitchTenant(context.Context, string, uuid.UUID) (*web.Principal, string, error) {
 	return ownerPrincipal(), "tok2", nil
 }
 
@@ -108,12 +125,16 @@ type mockKnowledge struct {
 	importCalls   int
 	lastFreeText  string
 	lastFormField string
+	// redacted mimics PG AssembleContext outside the window: no access fields.
+	redacted      bool
+	sandboxAccess knowledge.AccessDetails
 }
 
 func (m *mockKnowledge) GetBundle(context.Context, uuid.UUID, uuid.UUID) (knowledge.KnowledgeBundle, error) {
 	fields, _ := json.Marshal(map[string]string{
 		"quiet_hours": "22:00-08:00", "parking": "Garage spot 1", "pets": "No pets",
 		"check_in_notes": "Use side door", "amenities": "Pool, kitchen",
+		"trash": "Bins at the curb", "early_checkin": "$35 fee subject to availability",
 	})
 	return knowledge.KnowledgeBundle{
 		PropertyID: testPropID,
@@ -144,11 +165,20 @@ func (m *mockKnowledge) ImportFromPMS(context.Context, uuid.UUID, uuid.UUID, jso
 	return nil
 }
 func (m *mockKnowledge) AssembleContext(_ context.Context, _ uuid.UUID, propID uuid.UUID, _ *uuid.UUID, _ time.Time) (knowledge.PropertyContext, error) {
+	if m.redacted {
+		return knowledge.PropertyContext{
+			PropertyID: propID, PropertyName: "Test Villa", HostTone: "warm_professional",
+			GuestLanguage: "en", AccessEligible: false, AccessDeniedReason: "outside_pre_checkin_window",
+		}, nil
+	}
 	return knowledge.PropertyContext{
 		PropertyID: propID, PropertyName: "Test Villa", HostTone: "warm_professional",
 		GuestLanguage: "en", AccessEligible: true, DoorCode: "4242",
 		WifiName: "VillaWifi", WifiPassword: "secret-wifi", AccessInstructions: "Side gate",
 	}, nil
+}
+func (m *mockKnowledge) SandboxAccessDetails(context.Context, uuid.UUID, uuid.UUID) (knowledge.AccessDetails, error) {
+	return m.sandboxAccess, nil
 }
 
 type mockSync struct {
@@ -206,16 +236,20 @@ func (m *mockAI) RunEval(_ context.Context, cases []ai.EvalCase) ([]ai.EvalResul
 }
 
 type mockMessaging struct {
-	mu        sync.Mutex
-	simCalls  int
-	lastBody  string
-	lastLang  string
-	webhookOK bool
+	mu         sync.Mutex
+	simCalls   int
+	lastBody   string
+	lastLang   string
+	webhookOK  bool
+	webhookErr error
 }
 
 func (m *mockMessaging) HandleWebhook(_ context.Context, _, sig string, _ []byte) (workflow.IngestResult, error) {
 	if sig != "valid-sig" {
-		return workflow.IngestResult{}, fmt.Errorf("invalid signature")
+		return workflow.IngestResult{}, fmt.Errorf("workflow: verify webhook: %w", workflow.ErrInvalidSignature)
+	}
+	if m.webhookErr != nil {
+		return workflow.IngestResult{}, m.webhookErr
 	}
 	return workflow.IngestResult{MessageID: testMsgID, ConversationID: testConvID, Duplicate: false}, nil
 }
@@ -242,7 +276,10 @@ type mockDrafts struct {
 	lastBody string
 }
 
-func (m *mockDrafts) ListDrafts(context.Context, uuid.UUID, uuid.UUID) ([]workflow.DraftView, error) {
+func (m *mockDrafts) ListDrafts(_ context.Context, _, conversationID uuid.UUID) ([]workflow.DraftView, error) {
+	if conversationID == testConvID {
+		return []workflow.DraftView{{ID: testDraftID, ConversationID: testConvID, Status: "draft"}}, nil
+	}
 	return nil, nil
 }
 func (m *mockDrafts) UpdateDraftBody(_ context.Context, _, _, _ uuid.UUID, body string) error {
@@ -315,14 +352,20 @@ func (m *mockAutopilot) SetAutopilot(_ context.Context, _, _, _ uuid.UUID, enabl
 }
 
 type mockAudit struct {
-	mu      sync.Mutex
-	records int
+	mu           sync.Mutex
+	records      int
+	lastAction   string
+	lastTarget   string
+	lastMetadata string
 }
 
-func (m *mockAudit) Record(context.Context, uuid.UUID, *uuid.UUID, string, string, json.RawMessage) error {
+func (m *mockAudit) Record(_ context.Context, _ uuid.UUID, _ *uuid.UUID, action, target string, metadata json.RawMessage) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.records++
+	m.lastAction = action
+	m.lastTarget = target
+	m.lastMetadata = string(metadata)
 	return nil
 }
 func (m *mockAudit) ListAudit(context.Context, uuid.UUID, int) ([]workflow.AuditEntryView, error) {
@@ -431,7 +474,7 @@ func newHarness(t *testing.T, mockEnabled bool) *harness {
 	}
 	srv, err := web.NewServer(web.Deps{
 		Config:    config.Config{MockPMSEnabled: mockEnabled, PreCheckinDefaultHrs: 24},
-		Auth:      mockAuth{},
+		Auth:      &mockAuth{},
 		PMS:       mockRegistry{},
 		Knowledge: h.knowledge,
 		Sync:      h.sync,
@@ -588,8 +631,8 @@ func TestDashboardPostsCSRFAndRoles(t *testing.T) {
 			t.Fatalf("knowledge text=%d last=%q", rec.Code, h.knowledge.lastFreeText)
 		}
 		rec = h.do(t, "POST", base+"/knowledge/import", owner, formWithCSRF(nil), false, false)
-		if rec.Code != http.StatusSeeOther || h.knowledge.importCalls != 1 {
-			t.Fatalf("knowledge import=%d calls=%d", rec.Code, h.knowledge.importCalls)
+		if rec.Code != http.StatusSeeOther || h.knowledge.importCalls != 0 || h.sync.calls != 0 {
+			t.Fatalf("knowledge import=%d calls=%d sync=%d, want 303 with no placeholder write and no sync without integration", rec.Code, h.knowledge.importCalls, h.sync.calls)
 		}
 		rec = h.do(t, "POST", base+"/access", agent, formWithCSRF(url.Values{"wifi_name": {"Villa"}}), false, false)
 		if rec.Code != http.StatusForbidden {
@@ -714,4 +757,307 @@ func TestMockWebhook(t *testing.T) {
 			t.Fatalf("code=%d want 413", rec.Code)
 		}
 	})
+	t.Run("sentinel error mapping", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			err      error
+			wantCode int
+			wantBody string
+		}{
+			{"malformed payload", fmt.Errorf("workflow: parse webhook: %w", pms.ErrInvalidWebhookPayload), http.StatusBadRequest, "invalid payload"},
+			{"invalid signature", fmt.Errorf("workflow: verify webhook: %w", pms.ErrInvalidWebhookSignature), http.StatusUnauthorized, "invalid signature"},
+			{"missing signature", fmt.Errorf("workflow: verify webhook: %w", pms.ErrEmptyWebhookSignature), http.StatusUnauthorized, "invalid signature"},
+			{"integration not found", workflow.ErrIntegrationNotFound, http.StatusNotFound, "not found"},
+			{"integration inactive", workflow.ErrIntegrationInactive, http.StatusNotFound, "not found"},
+			{"unknown provider", fmt.Errorf("workflow: get adapter %q: %w", "mock", pms.ErrUnknownProvider), http.StatusNotFound, "not found"},
+			{"generic error", errors.New("boom"), http.StatusInternalServerError, "internal error"},
+		}
+		bodies := map[string]string{}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t, true)
+				h.messaging.webhookErr = tc.err
+				payload := `{"type":"message","body":"secret-marker-payload"}`
+				req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(payload))
+				req.Header.Set("X-ORYN-Signature", "valid-sig")
+				rec := httptest.NewRecorder()
+				h.handler.ServeHTTP(rec, req)
+				if rec.Code != tc.wantCode {
+					t.Fatalf("code=%d want %d body=%s", rec.Code, tc.wantCode, rec.Body.String())
+				}
+				if !strings.Contains(rec.Body.String(), tc.wantBody) {
+					t.Fatalf("body=%q want containing %q", rec.Body.String(), tc.wantBody)
+				}
+				if strings.Contains(rec.Body.String(), "secret-marker-payload") {
+					t.Fatalf("error response echoed payload: %s", rec.Body.String())
+				}
+				bodies[tc.name] = rec.Body.String()
+			})
+		}
+		// Unknown and inactive must be indistinguishable (account enumeration).
+		if bodies["integration not found"] != bodies["integration inactive"] || bodies["integration not found"] != bodies["unknown provider"] {
+			t.Fatalf("404 bodies differ: notfound=%q inactive=%q unknown=%q",
+				bodies["integration not found"], bodies["integration inactive"], bodies["unknown provider"])
+		}
+	})
+}
+
+func TestSandboxPreCheckinSimulation(t *testing.T) {
+	owner := ownerPrincipal()
+	inquiryRes := uuid.MustParse("99999999-9999-4999-8999-999999999999")
+
+	newRedacted := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t, true)
+		h.knowledge.redacted = true
+		h.knowledge.sandboxAccess = knowledge.AccessDetails{
+			DoorCode: "9876", WifiName: "HomeWifi", WifiPassword: "wifi-secret-pass",
+			AccessInstructions: "Keypad on the left.",
+		}
+		return h
+	}
+
+	t.Run("inside window fills access from property record", func(t *testing.T) {
+		h := newRedacted(t)
+		form := formWithCSRF(url.Values{
+			"property_id": {testPropID.String()}, "reservation_id": {inquiryRes.String()},
+			"message": {"What is the door code?"}, "pre_checkin": {"true"},
+		})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox=%d body=%s", rec.Code, rec.Body.String()[:min(400, len(rec.Body.String()))])
+		}
+		ctx := h.ai.lastReq.Context
+		if !h.ai.lastReq.Sandbox {
+			t.Fatalf("Sandbox=false, want true")
+		}
+		if !ctx.AccessEligible || ctx.AccessDeniedReason != "" {
+			t.Fatalf("eligible=%v reason=%q, want true with empty reason", ctx.AccessEligible, ctx.AccessDeniedReason)
+		}
+		if ctx.DoorCode != "9876" || ctx.WifiName != "HomeWifi" || ctx.WifiPassword != "wifi-secret-pass" || ctx.AccessInstructions != "Keypad on the left." {
+			t.Fatalf("access fields = code=%q wifi=%q pass=%q inst=%q", ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
+		}
+	})
+
+	t.Run("inside window via within_pre_checkin_window alias", func(t *testing.T) {
+		h := newRedacted(t)
+		form := formWithCSRF(url.Values{
+			"property_id": {testPropID.String()}, "message": {"door code?"},
+			"within_pre_checkin_window": {"true"},
+		})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox=%d", rec.Code)
+		}
+		ctx := h.ai.lastReq.Context
+		if !ctx.AccessEligible || ctx.DoorCode != "9876" || ctx.WifiPassword != "wifi-secret-pass" {
+			t.Fatalf("eligible=%v code=%q pass=%q", ctx.AccessEligible, ctx.DoorCode, ctx.WifiPassword)
+		}
+	})
+
+	for name, extra := range map[string]url.Values{
+		"absent checkbox": {"property_id": {testPropID.String()}, "message": {"door code?"}},
+		"unchecked checkbox": {
+			"property_id": {testPropID.String()}, "message": {"door code?"}, "pre_checkin": {"false"},
+		},
+	} {
+		t.Run("outside window clears access: "+name, func(t *testing.T) {
+			h := newRedacted(t)
+			// Even with a knowledge layer that would return access, the
+			// outside-window sandbox context must stay empty.
+			form := formWithCSRF(extra)
+			rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("sandbox=%d", rec.Code)
+			}
+			ctx := h.ai.lastReq.Context
+			if ctx.AccessEligible {
+				t.Fatalf("AccessEligible=true, want false")
+			}
+			if ctx.DoorCode != "" || ctx.WifiName != "" || ctx.WifiPassword != "" || ctx.AccessInstructions != "" {
+				t.Fatalf("access leaked: code=%q wifi=%q pass=%q inst=%q", ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
+			}
+		})
+	}
+
+	t.Run("outside window clears populated context", func(t *testing.T) {
+		h := newHarness(t, true) // AssembleContext returns populated eligible access.
+		form := formWithCSRF(url.Values{"property_id": {testPropID.String()}, "message": {"door code?"}})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox=%d", rec.Code)
+		}
+		ctx := h.ai.lastReq.Context
+		if ctx.AccessEligible || ctx.DoorCode != "" || ctx.WifiName != "" || ctx.WifiPassword != "" || ctx.AccessInstructions != "" {
+			t.Fatalf("populated access leaked: eligible=%v code=%q wifi=%q pass=%q inst=%q",
+				ctx.AccessEligible, ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
+		}
+	})
+}
+
+func TestAgentRoleGates(t *testing.T) {
+	owner := ownerPrincipal()
+	agent := agentPrincipal()
+	base := "/properties/" + testPropID.String()
+
+	t.Run("agent cannot mutate knowledge", func(t *testing.T) {
+		h := newHarness(t, true)
+		for _, tc := range []struct {
+			path string
+			form url.Values
+		}{
+			{base + "/knowledge/form", url.Values{"quiet_hours": {"22:00-08:00"}}},
+			{base + "/knowledge/text", url.Values{"free_text": {"SOP"}}},
+			{base + "/knowledge/import", url.Values{}},
+		} {
+			rec := h.do(t, "POST", tc.path, agent, formWithCSRF(tc.form), false, false)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("agent POST %s = %d, want 403", tc.path, rec.Code)
+			}
+		}
+		if h.knowledge.formCalls != 0 || h.knowledge.textCalls != 0 || h.knowledge.importCalls != 0 {
+			t.Fatalf("agent knowledge mutations ran: form=%d text=%d import=%d", h.knowledge.formCalls, h.knowledge.textCalls, h.knowledge.importCalls)
+		}
+	})
+
+	t.Run("agent cannot run sandbox", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/sandbox/run", agent, formWithCSRF(url.Values{"message": {"hi"}}), false, false)
+		if rec.Code != http.StatusForbidden || h.ai.runs != 0 {
+			t.Fatalf("agent sandbox run = %d runs=%d, want 403/0", rec.Code, h.ai.runs)
+		}
+		rec = h.do(t, "POST", "/sandbox/eval", agent, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusForbidden || h.ai.evals != 0 {
+			t.Fatalf("agent sandbox eval = %d evals=%d, want 403/0", rec.Code, h.ai.evals)
+		}
+		rec = h.do(t, "POST", "/sandbox/run", owner, formWithCSRF(url.Values{"message": {"hi"}}), false, false)
+		if rec.Code != http.StatusOK || h.ai.runs != 1 {
+			t.Fatalf("owner sandbox run = %d runs=%d, want 200/1", rec.Code, h.ai.runs)
+		}
+	})
+}
+
+func TestKnowledgeFormMergeAndTextValidation(t *testing.T) {
+	owner := ownerPrincipal()
+	base := "/properties/" + testPropID.String()
+
+	t.Run("form save preserves unsubmitted keys", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", base+"/knowledge/form", owner, formWithCSRF(url.Values{"quiet_hours": {"23:00-07:00"}}), false, false)
+		if rec.Code != http.StatusSeeOther || h.knowledge.formCalls != 1 {
+			t.Fatalf("form=%d calls=%d", rec.Code, h.knowledge.formCalls)
+		}
+		var merged map[string]string
+		if err := json.Unmarshal([]byte(h.knowledge.lastFormField), &merged); err != nil {
+			t.Fatalf("merged fields json: %v (%s)", err, h.knowledge.lastFormField)
+		}
+		if merged["quiet_hours"] != "23:00-07:00" {
+			t.Fatalf("quiet_hours = %q, want submitted value", merged["quiet_hours"])
+		}
+		if merged["trash"] != "Bins at the curb" || merged["early_checkin"] != "$35 fee subject to availability" {
+			t.Fatalf("unsubmitted keys lost: %v", merged)
+		}
+		if merged["parking"] != "Garage spot 1" {
+			t.Fatalf("unsubmitted parking = %q, want preserved", merged["parking"])
+		}
+	})
+
+	t.Run("empty free text rejected", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", base+"/knowledge/text", owner, formWithCSRF(url.Values{"free_text": {"   "}}), false, false)
+		if rec.Code != http.StatusBadRequest || h.knowledge.textCalls != 0 {
+			t.Fatalf("empty text=%d calls=%d, want 400/0", rec.Code, h.knowledge.textCalls)
+		}
+	})
+}
+
+func TestPropertyAccessValidationAndAudit(t *testing.T) {
+	owner := ownerPrincipal()
+	base := "/properties/" + testPropID.String() + "/access"
+
+	t.Run("invalid clock times and hours rejected", func(t *testing.T) {
+		h := newHarness(t, true)
+		for name, form := range map[string]url.Values{
+			"bad check-in":  {"check_in_time": {"25:00"}},
+			"bad check-out": {"check_out_time": {"9:99"}},
+			"hours too big": {"pre_checkin_window_hours": {"721"}},
+			"hours huge":    {"pre_checkin_window_hours": {"999999999"}},
+		} {
+			rec := h.do(t, "POST", base, owner, formWithCSRF(form), false, false)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("%s = %d, want 400 body=%s", name, rec.Code, rec.Body.String())
+			}
+		}
+		if h.audit.records != 0 {
+			t.Fatalf("audit records=%d after rejected updates, want 0", h.audit.records)
+		}
+	})
+
+	t.Run("valid update writes audit without secret values", func(t *testing.T) {
+		h := newHarness(t, true)
+		form := formWithCSRF(url.Values{
+			"wifi_name": {"Villa"}, "wifi_password": {"new-secret-pass"}, "door_code": {"1111"},
+			"pre_checkin_window_hours": {"12"}, "check_in_time": {"16:00"},
+		})
+		rec := h.do(t, "POST", base, owner, form, false, false)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("access=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if h.audit.records != 1 || h.audit.lastAction != "property.access.update" || h.audit.lastTarget != testPropID.String() {
+			t.Fatalf("audit = records=%d action=%q target=%q", h.audit.records, h.audit.lastAction, h.audit.lastTarget)
+		}
+		if strings.Contains(h.audit.lastMetadata, "new-secret-pass") || strings.Contains(h.audit.lastMetadata, "1111") || strings.Contains(h.audit.lastMetadata, "Villa") {
+			t.Fatalf("audit metadata contains secret values: %s", h.audit.lastMetadata)
+		}
+		if !strings.Contains(h.audit.lastMetadata, "wifi_password") {
+			t.Fatalf("audit metadata missing changed field names: %s", h.audit.lastMetadata)
+		}
+	})
+}
+
+func TestDraftConversationOwnership(t *testing.T) {
+	owner := ownerPrincipal()
+	otherConv := uuid.MustParse("12121212-1212-4121-8121-121212121212")
+	otherDraft := uuid.MustParse("34343434-3434-4343-8343-343434343434")
+
+	t.Run("mismatched draft rejected for edit approve reject", func(t *testing.T) {
+		h := newHarness(t, true)
+		for _, action := range []string{"edit", "approve", "reject"} {
+			form := formWithCSRF(url.Values{"body": {"tampered"}})
+			rec := h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+otherDraft.String()+"/"+action, owner, form, false, false)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("%s mismatched draft = %d, want 404", action, rec.Code)
+			}
+		}
+		if h.drafts.edits != 0 || h.drafts.approves != 0 || h.drafts.rejects != 0 {
+			t.Fatalf("mismatched draft actions ran: edits=%d approves=%d rejects=%d", h.drafts.edits, h.drafts.approves, h.drafts.rejects)
+		}
+	})
+
+	t.Run("draft under wrong conversation rejected", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/inbox/"+otherConv.String()+"/drafts/"+testDraftID.String()+"/approve", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusNotFound || h.drafts.approves != 0 {
+			t.Fatalf("wrong conversation approve = %d approves=%d, want 404/0", rec.Code, h.drafts.approves)
+		}
+	})
+
+	t.Run("matching draft still works", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/inbox/"+testConvID.String()+"/drafts/"+testDraftID.String()+"/approve", owner, formWithCSRF(nil), false, false)
+		if rec.Code != http.StatusSeeOther || h.drafts.approves != 1 {
+			t.Fatalf("matching approve = %d approves=%d, want 303/1", rec.Code, h.drafts.approves)
+		}
+	})
+}
+
+func TestFormBodyLimit(t *testing.T) {
+	owner := ownerPrincipal()
+	h := newHarness(t, true)
+	big := strings.Repeat("x", (1<<20)+1)
+	form := formWithCSRF(url.Values{"quiet_hours": {big}})
+	rec := h.do(t, "POST", "/properties/"+testPropID.String()+"/knowledge/form", owner, form, false, false)
+	if rec.Code == http.StatusSeeOther || h.knowledge.formCalls != 0 {
+		t.Fatalf("oversized form = %d calls=%d, want rejection with no save", rec.Code, h.knowledge.formCalls)
+	}
 }

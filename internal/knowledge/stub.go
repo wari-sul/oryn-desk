@@ -28,3 +28,6 @@ func (StubService) ImportFromPMS(context.Context, uuid.UUID, uuid.UUID, json.Raw
 func (StubService) AssembleContext(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, time.Time) (PropertyContext, error) {
 	return PropertyContext{}, ErrNotImplemented
 }
+func (StubService) SandboxAccessDetails(context.Context, uuid.UUID, uuid.UUID) (AccessDetails, error) {
+	return AccessDetails{}, ErrNotImplemented
+}

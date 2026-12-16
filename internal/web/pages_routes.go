@@ -24,9 +24,13 @@ func (s *Server) RegisterDashboardRoutes(
 	requireCSRF func(http.Handler) http.Handler,
 ) {
 	auth := func(h http.Handler) http.Handler { return wrap(h, requireAuth) }
-	authCSRF := func(h http.Handler) http.Handler { return wrap(wrap(h, requireCSRF), requireAuth) }
+	// Form POSTs get a bounded body before CSRF parsing reads it. The
+	// webhook route below keeps its own larger limit and is not wrapped.
+	authCSRF := func(h http.Handler) http.Handler {
+		return limitFormBody(wrap(wrap(h, requireCSRF), requireAuth))
+	}
 	authRoleCSRF := func(h http.Handler, roles ...string) http.Handler {
-		return wrap(wrapRole(wrap(h, requireCSRF), requireRole, roles...), requireAuth)
+		return limitFormBody(wrap(wrapRole(wrap(h, requireCSRF), requireRole, roles...), requireAuth))
 	}
 
 	mux.Handle("GET /inbox", auth(http.HandlerFunc(s.inboxPage)))
@@ -38,9 +42,9 @@ func (s *Server) RegisterDashboardRoutes(
 
 	mux.Handle("GET /properties", auth(http.HandlerFunc(s.propertiesPage)))
 	mux.Handle("GET /properties/{id}", auth(http.HandlerFunc(s.propertyDetailPage)))
-	mux.Handle("POST /properties/{id}/knowledge/form", authCSRF(http.HandlerFunc(s.propertyKnowledgeForm)))
-	mux.Handle("POST /properties/{id}/knowledge/text", authCSRF(http.HandlerFunc(s.propertyKnowledgeText)))
-	mux.Handle("POST /properties/{id}/knowledge/import", authCSRF(http.HandlerFunc(s.propertyKnowledgeImport)))
+	mux.Handle("POST /properties/{id}/knowledge/form", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeForm), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/knowledge/text", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeText), "owner", "manager"))
+	mux.Handle("POST /properties/{id}/knowledge/import", authRoleCSRF(http.HandlerFunc(s.propertyKnowledgeImport), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/access", authRoleCSRF(http.HandlerFunc(s.propertyAccessUpdate), "owner", "manager"))
 	mux.Handle("POST /properties/{id}/autopilot", authRoleCSRF(http.HandlerFunc(s.propertyAutopilot), "owner", "manager"))
 
@@ -53,8 +57,8 @@ func (s *Server) RegisterDashboardRoutes(
 	mux.Handle("POST /settings/tone", authRoleCSRF(http.HandlerFunc(s.settingsTone), "owner", "manager"))
 
 	mux.Handle("GET /sandbox", auth(http.HandlerFunc(s.sandboxPage)))
-	mux.Handle("POST /sandbox/run", authCSRF(http.HandlerFunc(s.sandboxRun)))
-	mux.Handle("POST /sandbox/eval", authCSRF(http.HandlerFunc(s.sandboxEval)))
+	mux.Handle("POST /sandbox/run", authRoleCSRF(http.HandlerFunc(s.sandboxRun), "owner", "manager"))
+	mux.Handle("POST /sandbox/eval", authRoleCSRF(http.HandlerFunc(s.sandboxEval), "owner", "manager"))
 
 	mux.Handle("POST /webhooks/pms/mock", http.HandlerFunc(s.handleMockWebhook))
 }
