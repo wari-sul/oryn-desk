@@ -177,7 +177,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		return CompletionResponse{}, fmt.Errorf("ai: decode completion response: %w", err)
 	}
 	if len(parsed.Choices) == 0 {
-		return CompletionResponse{Model: parsed.Model}, nil
+		return CompletionResponse{}, fmt.Errorf("ai: completion response contained no choices")
 	}
 	msg := parsed.Choices[0].Message
 	out := CompletionResponse{
