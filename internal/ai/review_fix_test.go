@@ -120,6 +120,7 @@ func TestDetectHardEscalationGerman(t *testing.T) {
 		want string
 	}{
 		{"Es gibt Rauch und ein Feuer in der Küche", "safety"},
+		{"Es brennt in der Küche, es riecht nach Brand", "safety"},
 		{"Es riecht nach Gas, ein Gasleck im Bad", "safety"},
 		{"Das ist ein Notfall, wir brauchen Hilfe", "safety"},
 		{"Ich bin ausgesperrt, der Code funktioniert nicht", "access_problem"},
@@ -143,6 +144,15 @@ func TestDetectHardEscalationGerman(t *testing.T) {
 		"Wie ist die Parkplatzsituation und wann ist die Ankunft?",
 		"Können wir um 15 Uhr einchecken?",
 		"Ist das WLAN Passwort im Handbuch?",
+		// PR36 review 3: German-list words that are ordinary English,
+		// Spanish or French must not escalate.
+		"Is the TV brand new?",
+		"The brand of coffee in the kitchen is excellent.",
+		"There is a fleck of paint on the wall.",
+		"La marca de la cafetera es nueva.",
+		"Le nouveau grille-pain est sur le comptoir.",
+		"A Schloss is a castle in the mountains.",
+		"The code for the gym is on the fridge.",
 	} {
 		if got, ok := DetectHardEscalation(innocent); ok {
 			t.Errorf("DetectHardEscalation(%q) = %q,true want false", innocent, got)
@@ -186,6 +196,72 @@ func TestEscalateReuseOnlySameCategory(t *testing.T) {
 		}
 		if n := scopedCount(t, e, e.tenant, "SELECT count(*) FROM action_items WHERE title = 'Escalated: safety'"); n != 1 {
 			t.Fatalf("safety escalation items = %d, want 1", n)
+		}
+	})
+}
+
+// PR36 review 2 (tools path): a concurrent final write holding the
+// conversation lock and inserting the item uncommitted must serialize the
+// tools escalate behind it, so no duplicate item is created.
+func TestEscalateSerializesWithConversationLock(t *testing.T) {
+	eachDBOwner(t, func(t *testing.T, e dbEnv) {
+		conn, err := e.pool.Acquire(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := conn.Begin(e.ctx)
+		if err != nil {
+			conn.Release()
+			t.Fatal(err)
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback(e.ctx)
+			}
+			conn.Release()
+		}()
+		if err := store.WithTenant(e.ctx, tx, e.tenant); err != nil {
+			t.Fatal(err)
+		}
+		var convID string
+		if err := tx.QueryRow(e.ctx, `SELECT id::text FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+			e.tenant, store.SeedConversationID).Scan(&convID); err != nil {
+			t.Fatalf("lock conversation: %v", err)
+		}
+		if _, err := tx.Exec(e.ctx, `
+			INSERT INTO action_items (tenant_id, conversation_id, property_id, kind, title, details, priority, status)
+			VALUES ($1, $2, $3, 'escalated', 'Escalated: safety', 'safety', 'urgent', 'open')`,
+			e.tenant, store.SeedConversationID, store.SeedPropertyID); err != nil {
+			t.Fatalf("holder insert: %v", err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			executor := NewToolExecutor(e.pool, TurnRequest{
+				TenantID: e.tenant, ConversationID: store.SeedConversationID, Context: seedContext(),
+			})
+			_, err := executor.Execute(e.ctx, ToolCall{
+				Name:      "escalate",
+				Arguments: mustJSON(map[string]string{"category": "safety", "reason": "concurrent"}),
+			})
+			done <- err
+		}()
+		time.Sleep(300 * time.Millisecond)
+		if err := tx.Commit(e.ctx); err != nil {
+			t.Fatalf("commit holder: %v", err)
+		}
+		committed = true
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("concurrent escalate: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatal("concurrent escalate did not finish after lock release")
+		}
+		if n := scopedCount(t, e, e.tenant, "SELECT count(*) FROM action_items WHERE title = 'Escalated: safety' AND status IN ('open','escalated')"); n != 1 {
+			t.Fatalf("safety escalation items = %d, want 1 (no duplicate under concurrency)", n)
 		}
 	})
 }

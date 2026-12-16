@@ -14,56 +14,103 @@ import (
 var (
 	redactSentenceRe = regexp.MustCompile(`[^.!?\n]+(?:[.!?]+)?`)
 	redactTokenRe    = regexp.MustCompile(`[A-Za-z0-9À-ÿ][A-Za-z0-9\-_#@!À-ÿ]*`)
+	redactPinRe      = regexp.MustCompile(`(?i)\bpin\b`)
 )
 
-// RedactAccessSecrets drops sentences that carry a known secret value or a
-// credential keyword next to a code-like token, and keeps the rest.
+type redactSegment struct {
+	text      string
+	line      int
+	indicator bool
+	codeLike  bool
+	known     bool
+}
+
+// RedactAccessSecrets drops, fail-closed, any sentence that carries a
+// known secret value or mentions a credential (code, combination, key
+// box, lockbox, keypad, password and equivalents) together with a
+// code-like token, plus adjacent label/code line pairs. Ordinary times
+// and prices without credential context are kept: the token scan splits
+// on punctuation, so "15:00" never reads as a code.
 func RedactAccessSecrets(text string, secrets []string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
-	var kept []string
-	for _, seg := range redactSentenceRe.FindAllString(text, -1) {
-		if segmentHasSecret(seg, secrets) {
+	var segs []redactSegment
+	for li, line := range strings.Split(text, "\n") {
+		for _, seg := range redactSentenceRe.FindAllString(line, -1) {
+			if strings.TrimSpace(seg) == "" {
+				continue
+			}
+			s := redactSegment{text: strings.TrimSpace(seg), line: li}
+			lowerFolded := foldRedactAccents(strings.ToLower(seg))
+			s.indicator = hasCredentialIndicator(lowerFolded)
+			for _, secret := range secrets {
+				if len(secret) >= 3 && strings.Contains(strings.ToLower(seg), strings.ToLower(secret)) {
+					s.known = true
+					break
+				}
+			}
+			for _, tok := range redactTokenRe.FindAllString(seg, -1) {
+				if codeLikeRedactToken(tok) {
+					s.codeLike = true
+					break
+				}
+			}
+			segs = append(segs, s)
+		}
+	}
+	drop := make([]bool, len(segs))
+	for i, s := range segs {
+		drop[i] = s.known || (s.indicator && s.codeLike)
+	}
+	// Label on one line, code on the next (or the reverse): drop both.
+	for i := 0; i+1 < len(segs); i++ {
+		a, b := segs[i], segs[i+1]
+		if b.line != a.line+1 {
 			continue
 		}
-		if trimmed := strings.TrimSpace(seg); trimmed != "" {
-			kept = append(kept, trimmed)
+		if (a.indicator && b.codeLike) || (a.codeLike && b.indicator) {
+			drop[i] = true
+			drop[i+1] = true
+		}
+	}
+	var kept []string
+	for i, s := range segs {
+		if !drop[i] {
+			kept = append(kept, s.text)
 		}
 	}
 	return strings.Join(kept, " ")
 }
 
-func segmentHasSecret(seg string, secrets []string) bool {
-	lower := strings.ToLower(seg)
-	for _, secret := range secrets {
-		if len(secret) >= 3 && strings.Contains(lower, strings.ToLower(secret)) {
-			return true
-		}
-	}
-	if !hasCredentialIndicator(lower) {
-		return false
-	}
-	for _, tok := range redactTokenRe.FindAllString(seg, -1) {
-		if codeLikeRedactToken(tok) {
-			return true
-		}
-	}
-	return false
+func foldRedactAccents(s string) string {
+	repl := strings.NewReplacer(
+		"á", "a", "à", "a", "â", "a", "ä", "a",
+		"é", "e", "è", "e", "ë", "e", "ê", "e",
+		"í", "i", "ì", "i", "ï", "i", "î", "i",
+		"ó", "o", "ò", "o", "ö", "o", "ô", "o",
+		"ú", "u", "ù", "u", "ü", "u", "û", "u",
+		"ñ", "n", "ç", "c", "ß", "ss",
+	)
+	return repl.Replace(s)
 }
 
-func hasCredentialIndicator(lower string) bool {
+// hasCredentialIndicator matches folded lowercase text. "code" alone is
+// an indicator: hosts write "code for the front door", "code: 4821",
+// "le code est", "código es" (folded), "der Code ist" alike.
+func hasCredentialIndicator(lowerFolded string) bool {
 	for _, ind := range []string{
-		"door code", "access code", "entry code", "gate code", "lockbox",
-		"keypad", "pin code", "passcode", "password", "passwort",
-		"code is", "code:", "codigo", "contrase", "clave",
-		"zugangscode", "türcode", "turcode", "schlüsselcode", "schlusselcode",
+		"code", "codigo", "combination", "combinacion", "combinaison", "kombination",
+		"combo", "key box", "keybox", "key safe", "keysafe",
+		"lockbox", "lock box", "keypad", "password", "passwort",
+		"passcode", "contrasena", "clave", "digicode",
+		"schlusselbox", "caja de llaves", "boite a cles",
 	} {
-		if strings.Contains(lower, ind) {
+		if strings.Contains(lowerFolded, ind) {
 			return true
 		}
 	}
-	return false
+	return redactPinRe.MatchString(lowerFolded)
 }
 
 func codeLikeRedactToken(tok string) bool {
@@ -110,7 +157,7 @@ func isAccessFieldKey(key string) bool {
 	for _, frag := range []string{
 		"access", "lockbox", "doorcode", "wifipassword", "wifiname",
 		"password", "passcode", "passwort", "keypad", "pincode",
-		"checkinnotes", "checkinnote",
+		"checkinnotes", "checkinnote", "combination", "keybox", "keysafe",
 	} {
 		if strings.Contains(norm, frag) {
 			return true

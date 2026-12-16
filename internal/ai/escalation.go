@@ -20,8 +20,10 @@ var escalationPhrases = map[string][]string{
 		"herido", "arma", "ambulancia",
 		"fuite de gaz", "odeur de gaz", "monoxyde", "incendie", "fumee",
 		"urgence", "intoxication", "au secours", "blesse", "arme",
-		// German (accents folded: umlauts become u/a/o).
-		"rauch", "feuer", "brand", "gasleck*", "gasgeruch", "kohlenmonoxid",
+		// German (accents folded: umlauts become u/a/o). No bare "brand":
+		// it is ordinary English ("brand new"). "brennt" is German-only.
+		"rauch", "feuer", "brennt", "brandgeruch*", "brandalarm",
+		"gasleck*", "gasgeruch", "kohlenmonoxid",
 		"notfall*", "notruf", "gefahr*", "lebensgefahr", "verletz*",
 		"rettungswagen", "einbruch", "einbrecher*", "waffe",
 	},
@@ -47,8 +49,9 @@ var escalationPhrases = map[string][]string{
 		"pipe burst", "damage*", "destroy*", "stain*", "crack*", "water damage",
 		"roto", "rompio", "fuga*", "inundacion*", "dano*", "danado",
 		"fuite*", "inondation*", "casse*", "degat*",
+		// No bare "fleck*": ordinary English "a fleck of paint".
 		"kaputt*", "zerbrochen*", "zerstort*", "schaden*", "wasserschaden",
-		"leck*", "rohrbruch", "uberflutung*", "fleck*", "riss*", "beschadig*",
+		"leck*", "rohrbruch", "uberflutung*", "riss*", "beschadig*",
 	},
 	events.EscalationRefund: {
 		"refund*", "money back", "reimburse*", "chargeback", "disput*",

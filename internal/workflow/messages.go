@@ -507,7 +507,9 @@ func (s *PGMessagingService) recordDraftFailed(ctx context.Context, job queue.Jo
 	defer cancel()
 	return store.WithTenantTx(fctx, s.pool, job.TenantID, func(tx pgx.Tx) error {
 		var propertyID, reservationID pgtype.UUID
-		err := tx.QueryRow(fctx, `SELECT property_id, reservation_id FROM conversations WHERE tenant_id = $1 AND id = $2`,
+		// FOR UPDATE serializes concurrent draft-failure recordings so
+		// the check-then-insert below cannot duplicate the item.
+		err := tx.QueryRow(fctx, `SELECT property_id, reservation_id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
 			job.TenantID, p.ConversationID).Scan(&propertyID, &reservationID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -666,22 +668,80 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 	guardrailTripped := !turnRes.Guardrail.Allowed
 	draftLanguage := guestLanguage
 
+	// Serialize the final write per conversation. With several draft
+	// workers, the job for an older message can finish after the job for a
+	// newer one; locking the conversation row here (held until this tx
+	// commits) makes the stale check and the writes below atomic against
+	// each other. Escalation and routing items use the same lock.
+	var lockedStatus string
+	err = tx.QueryRow(ctx, `SELECT status FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+		job.TenantID, p.ConversationID).Scan(&lockedStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return queue.Permanent(fmt.Errorf("workflow: conversation %s not found", p.ConversationID))
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: lock conversation: %w", err)
+	}
+	conversationStatus = lockedStatus
+
+	// A concurrent duplicate job for the same trigger may have written
+	// the draft while this job was in the AI turn.
+	var draftExistsNow bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM drafts WHERE tenant_id = $1 AND trigger_message_id = $2)`,
+		job.TenantID, triggerID).Scan(&draftExistsNow); err != nil {
+		return fmt.Errorf("workflow: recheck existing draft: %w", err)
+	}
+	if draftExistsNow {
+		return nil
+	}
+
+	var triggerCreatedAt time.Time
+	if err := tx.QueryRow(ctx, `SELECT created_at FROM messages WHERE tenant_id = $1 AND id = $2`,
+		job.TenantID, triggerID).Scan(&triggerCreatedAt); err != nil {
+		return fmt.Errorf("workflow: load trigger time: %w", err)
+	}
+	var stale, newerDraftExists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM messages
+			WHERE tenant_id = $1 AND conversation_id = $2 AND direction = 'inbound'
+			  AND (created_at, id) > ($3, $4))`,
+		job.TenantID, p.ConversationID, triggerCreatedAt, triggerID).Scan(&stale); err != nil {
+		return fmt.Errorf("workflow: check stale draft: %w", err)
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM drafts d
+			JOIN messages tm ON tm.tenant_id = d.tenant_id AND tm.id = d.trigger_message_id
+			WHERE d.tenant_id = $1 AND d.conversation_id = $2
+			  AND (tm.created_at, tm.id) > ($3, $4))`,
+		job.TenantID, p.ConversationID, triggerCreatedAt, triggerID).Scan(&newerDraftExists); err != nil {
+		return fmt.Errorf("workflow: check newer draft: %w", err)
+	}
+
+	draftStatus := events.DraftDraft
+	if stale && newerDraftExists {
+		// A newer draft already exists: keep this stale answer visible
+		// in history but not approvable or sendable.
+		draftStatus = events.DraftRejected
+	}
 	var draftID uuid.UUID
 	err = tx.QueryRow(ctx, `
 		INSERT INTO drafts (tenant_id, conversation_id, trigger_message_id, body, model, language, status, escalated, escalation_category, guardrail_tripped, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, 'draft', $7, $8, $9, 'ai')
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'ai')
 		RETURNING id`,
-		job.TenantID, p.ConversationID, triggerID, turnRes.DraftBody, turnRes.Model, draftLanguage, escalated, escalationCategory, guardrailTripped).Scan(&draftID)
+		job.TenantID, p.ConversationID, triggerID, turnRes.DraftBody, turnRes.Model, draftLanguage, draftStatus, escalated, escalationCategory, guardrailTripped).Scan(&draftID)
 	if err != nil {
 		return fmt.Errorf("workflow: insert draft: %w", err)
 	}
-	// A newer draft supersedes older unsent drafts of this conversation:
-	// they can no longer be approved or sent.
-	if _, err := tx.Exec(ctx, `
-		UPDATE drafts SET status = 'rejected', updated_at = now()
-		WHERE tenant_id = $1 AND conversation_id = $2 AND id <> $3 AND status IN ('draft', 'approved')`,
-		job.TenantID, p.ConversationID, draftID); err != nil {
-		return fmt.Errorf("workflow: supersede older drafts: %w", err)
+	// A newer draft supersedes older drafts still in 'draft' status.
+	// 'approved' drafts are already queued to the guest and must always
+	// be delivered. A stale draft never supersedes a newer one.
+	if !stale {
+		if _, err := tx.Exec(ctx, `
+			UPDATE drafts SET status = 'rejected', updated_at = now()
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id <> $3 AND status = 'draft'`,
+			job.TenantID, p.ConversationID, draftID); err != nil {
+			return fmt.Errorf("workflow: supersede older drafts: %w", err)
+		}
 	}
 
 	if escalated {
@@ -743,7 +803,7 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 
 	// Autopilot gate: escalated or guardrail-blocked drafts never auto-send,
 	// and a conversation with any open escalation stays manual.
-	autopilotAllowed := autopilotEnabled && !escalated && turnRes.Guardrail.Allowed && conversationStatus != "escalated" &&
+	autopilotAllowed := autopilotEnabled && !escalated && !stale && turnRes.Guardrail.Allowed && conversationStatus != "escalated" &&
 		ai.HasEscalationCoverage(guestLanguage)
 	if autopilotAllowed {
 		var openEscalation bool
@@ -800,8 +860,19 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 // recordRoutingUnresolved raises one host-visible item per conversation that
 // arrived without a resolvable property, then lets the draft job finish.
 func recordRoutingUnresolved(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID) error {
+	// Lock the conversation row so concurrent jobs cannot both pass the
+	// exists check and duplicate the routing item.
+	var lockedID uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+		tenantID, conversationID).Scan(&lockedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: lock conversation for routing item: %w", err)
+	}
 	var exists bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
+	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
 		WHERE tenant_id = $1 AND conversation_id = $2
 		  AND kind = 'routing_unresolved' AND status IN ('open', 'escalated'))`,
 		tenantID, conversationID).Scan(&exists)
@@ -911,22 +982,6 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 	}
 	if status == events.MessageSent {
 		return nil
-	}
-	// A draft superseded by a newer draft must not be delivered.
-	if p.DraftID != uuid.Nil {
-		var draftStatus string
-		err := tx.QueryRow(ctx, `SELECT status FROM drafts WHERE tenant_id = $1 AND id = $2`,
-			job.TenantID, p.DraftID).Scan(&draftStatus)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("workflow: load linked draft: %w", err)
-		}
-		if err == nil && draftStatus == events.DraftRejected {
-			if _, err := tx.Exec(ctx, `UPDATE messages SET status = 'failed'
-				WHERE tenant_id = $1 AND id = $2`, job.TenantID, p.MessageID); err != nil {
-				return fmt.Errorf("workflow: fail superseded send: %w", err)
-			}
-			return nil
-		}
 	}
 
 	providerName := ""

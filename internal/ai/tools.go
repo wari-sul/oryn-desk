@@ -244,6 +244,17 @@ func (e *ToolExecutor) escalate(ctx context.Context, call ToolCall) (string, err
 		if err := acquireToolLock(ctx, tx, "escalate", e.req.TenantID.String(), e.req.ConversationID.String(), nullableUUIDString(e.req.Context.PropertyID)); err != nil {
 			return err
 		}
+		// Take the same per-conversation row lock the workflow final
+		// write uses, so this check-then-insert cannot duplicate an
+		// escalation item against a concurrent final write.
+		if e.req.ConversationID != uuid.Nil {
+			var lockedID uuid.UUID
+			lerr := tx.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+				e.req.TenantID, e.req.ConversationID).Scan(&lockedID)
+			if lerr != nil && !errors.Is(lerr, pgx.ErrNoRows) {
+				return lerr
+			}
+		}
 		var existing uuid.UUID
 		var err error
 		// Reuse only an item for the same category. Category is stored in

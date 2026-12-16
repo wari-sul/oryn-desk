@@ -166,48 +166,94 @@ func TestResolveLastEscalationReopensConversation(t *testing.T) {
 	})
 }
 
-// Review 10: a new draft supersedes older unsent drafts (draft and
-// approved), and a superseded approved draft is never sent.
-func TestNewDraftSupersedesOlderUnsentDrafts(t *testing.T) {
+// Review 10 as corrected in PR36 review: a new draft supersedes only
+// older drafts still in 'draft' status. An 'approved' draft means the
+// host pressed Send (or autopilot queued it): it must always be delivered,
+// even if the guest writes again before the send job runs.
+func TestNewDraftSupersedesOnlyDraftStatus(t *testing.T) {
 	msgEachOwner(t, func(t *testing.T, e env) {
-		adapter := &fakeAdapter{}
-		engine := &fakeAI{result: safeTurn("First answer.")}
-		svc, s, _ := autopilotSetup(t, e, engine, adapter)
-		first := fetchDraft(t, e, msgTenantA)
-		if first.status != "approved" {
-			t.Fatalf("first draft status = %q, want approved via autopilot", first.status)
+		listDrafts := func(conv uuid.UUID) []workflow.DraftView {
+			t.Helper()
+			drafts, err := workflow.NewDraftService(e.pool).ListDrafts(e.ctx, msgTenantA, conv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return drafts
 		}
 
-		setFakeResult(engine, safeTurn("Second answer."))
-		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "Follow-up question", "en"); err != nil {
-			t.Fatal(err)
-		}
-		payloads := fetchJobs(t, e, msgTenantA, events.JobGenerateDraft)
-		runGenerate(t, e, svc, msgTenantA, payloads[len(payloads)-1])
+		// Part A: status 'draft' is superseded by the newer draft.
+		{
+			s := seedGraph(t, e, msgTenantA, "da", seedOpts{withIntegration: true, withConversation: true})
+			engine := &fakeAI{result: safeTurn("First answer.")}
+			svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, engine)
+			if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "Question one", "en"); err != nil {
+				t.Fatal(err)
+			}
+			payloads := fetchJobs(t, e, msgTenantA, events.JobGenerateDraft)
+			runGenerate(t, e, svc, msgTenantA, payloads[len(payloads)-1])
+			setFakeResult(engine, safeTurn("Second answer."))
+			if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "Follow-up question", "en"); err != nil {
+				t.Fatal(err)
+			}
+			payloads = fetchJobs(t, e, msgTenantA, events.JobGenerateDraft)
+			runGenerate(t, e, svc, msgTenantA, payloads[len(payloads)-1])
 
-		drafts, err := workflow.NewDraftService(e.pool).ListDrafts(e.ctx, msgTenantA, s.conversation)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(drafts) != 2 {
-			t.Fatalf("drafts = %+v, want 2", drafts)
-		}
-		if drafts[0].ID != first.id || drafts[0].Status != "rejected" {
-			t.Errorf("older draft = %+v, want rejected", drafts[0])
-		}
-		if drafts[1].Status != "approved" || drafts[1].Body != "Second answer." {
-			t.Errorf("newer draft = %+v, want approved second answer", drafts[1])
-		}
-		if err := workflow.NewDraftService(e.pool).ApproveAndEnqueueSend(e.ctx, msgTenantA, first.id, uuid.Nil); !errors.Is(err, workflow.ErrConflict) {
-			t.Errorf("approve superseded draft err = %v, want conflict", err)
+			drafts := listDrafts(s.conversation)
+			if len(drafts) != 2 {
+				t.Fatalf("part A drafts = %+v, want 2", drafts)
+			}
+			if drafts[0].Status != "rejected" || drafts[1].Status != "draft" {
+				t.Errorf("part A statuses = %q/%q, want rejected/draft", drafts[0].Status, drafts[1].Status)
+			}
+			if err := workflow.NewDraftService(e.pool).ApproveAndEnqueueSend(e.ctx, msgTenantA, drafts[0].ID, uuid.Nil); !errors.Is(err, workflow.ErrConflict) {
+				t.Errorf("part A approve superseded draft err = %v, want conflict", err)
+			}
 		}
 
-		// The superseded draft's queued send job must not deliver.
-		jobID, _ := fetchJob(t, e, msgTenantA, events.JobSendMessage) // first send job = superseded draft
-		c := newConsumer(t, e)
-		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
-		if got := len(adapter.calls()); got != 0 {
-			t.Fatalf("adapter send calls for superseded draft = %d, want 0", got)
+		// Part B: status 'approved' is NOT superseded and is delivered.
+		{
+			adapter := &fakeAdapter{}
+			s := seedGraph(t, e, msgTenantA, "bb", seedOpts{autopilot: true, withIntegration: true, withConversation: true})
+			engine := &fakeAI{result: safeTurn("First answer.")}
+			svc := newSvc(e.pool, adapter, &fakeKnowledge{}, &fakeSync{}, engine)
+			if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "Question one", "en"); err != nil {
+				t.Fatal(err)
+			}
+			payloads := fetchJobs(t, e, msgTenantA, events.JobGenerateDraft)
+			runGenerate(t, e, svc, msgTenantA, payloads[len(payloads)-1])
+			if drafts := listDrafts(s.conversation); len(drafts) != 1 || drafts[0].Status != "approved" {
+				t.Fatalf("part B first drafts = %+v, want one approved via autopilot", drafts)
+			}
+			setFakeResult(engine, safeTurn("Second answer."))
+			if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "Follow-up question", "en"); err != nil {
+				t.Fatal(err)
+			}
+			payloads = fetchJobs(t, e, msgTenantA, events.JobGenerateDraft)
+			runGenerate(t, e, svc, msgTenantA, payloads[len(payloads)-1])
+
+			drafts := listDrafts(s.conversation)
+			if len(drafts) != 2 {
+				t.Fatalf("part B drafts = %+v, want 2", drafts)
+			}
+			byBody := map[string]string{}
+			for _, d := range drafts {
+				byBody[d.Body] = d.Status
+			}
+			if byBody["First answer."] != "approved" {
+				t.Errorf("part B approved draft status = %q, want approved (must not be superseded)", byBody["First answer."])
+			}
+			if byBody["Second answer."] != "approved" {
+				t.Errorf("part B second draft status = %q, want approved", byBody["Second answer."])
+			}
+
+			// The approved first reply's queued send job delivers it.
+			jobID, _ := fetchJob(t, e, msgTenantA, events.JobSendMessage) // first send job = first draft
+			c := newConsumer(t, e)
+			runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
+			calls := adapter.calls()
+			if len(calls) != 1 || calls[0].Body != "First answer." {
+				t.Fatalf("adapter send calls = %+v, want exactly the approved first reply delivered", calls)
+			}
 		}
 	})
 }
