@@ -239,7 +239,7 @@ redirect afterwards. It requires `MOCK_PMS_ENABLED=true` on the target.
 Staging deploy record (updated 2026-12-16): Coolify project ORYN, service
 `oryn-desk` (`ckbpvhp8pqm6d2l98msmvzdk`), domain
 `https://oryn-desk.orpheusai.app`, image
-`ghcr.io/wari-sul/oryn-desk:sha-d9cd357`. Provider settings on staging:
+`ghcr.io/wari-sul/oryn-desk:sha-1352bb8`. Provider settings on staging:
 `LLM_BASE_URL=https://api.deepseek.com`, `LLM_MODEL=deepseek-flash`,
 `LLM_THINKING=enabled`, `LLM_REASONING_EFFORT=high`. Migration 0002 applied
 during the PRC deploy. The daily 02:00 UTC Coolify volume backup schedule is

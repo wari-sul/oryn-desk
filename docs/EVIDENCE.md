@@ -24,9 +24,11 @@ executed restore drill.
   `disu9mnycp2wrbq4nopcydp1`, migrate `mzf35ny4nfs3gyburpwlrpti`, postgres
   `uhx5ugqefcibhrepjfukfnss`. Service, serve, worker, and postgres were
   `running:healthy`; migrate exited after migrations.
-- Image: `ghcr.io/wari-sul/oryn-desk:sha-d9cd357`, digest
-  `sha256:4c947d0e1e037e8942434dc3666339b3d88277241c8ed69363743b686a75f556`.
-  Coolify's live Compose source matches `deploy/compose.yml` on main.
+- Image: `ghcr.io/wari-sul/oryn-desk:sha-1352bb8`, digest
+  `sha256:d2c665c78fbb6aae83f18c6dafd1d980a4c307fb0c716cb7a0e94e501a4bcb95`.
+  Coolify's live Compose source matches `deploy/compose.yml` on main. The
+  deployed runtime commit is `1352bb8`; later docs-only commits do not change
+  runtime code.
 - Migration 0002 (host tone inheritance and `property_knowledge` uniqueness)
   applied successfully during the PRC deploy (`migrations applied count=1`);
   the final redeploy reported `count=0`.
@@ -39,9 +41,10 @@ executed restore drill.
 
 ## Commits, PRs, and CI
 
-Final main commit: `d9cd357`. Main CI run [49705295171](https://github.com/wari-sul/oryn-desk/actions/runs/49705295171):
+Deployed runtime commit: `1352bb8`. Main CI run [49706660570](https://github.com/wari-sul/oryn-desk/actions/runs/49706660570):
 `static`, `test`, `e2e-smoke`, and `image` all success, pushing
-`sha-d9cd357` and `latest`.
+`sha-1352bb8` and `latest`. Earlier main run 49705295171 on `d9cd357` was
+also green and included the same backend hardening.
 
 PRC wave merged PRs (all PR checks and resulting main runs green):
 
@@ -59,6 +62,8 @@ PRC wave merged PRs (all PR checks and resulting main runs green):
   simulator gate, restart policies (`9c001b7`)
 - #26 pre-LLM escalation persistence, failed-send visibility and retry,
   safer autopilot routing, tightened smoke (`d9cd357`)
+- #27 message delivery status badges in inbox and refreshed PRC evidence
+  (`1352bb8`)
 
 Earlier merges: #1-#13 foundation through MVP/deploy/evidence, #14 DeepSeek
 thinking controls and reasoning round-trip, #15-#16 guardrail false-positive
@@ -103,19 +108,21 @@ fixes, #17 live DeepSeek evidence.
 
 ## Verification evidence
 
-- Main CI `49705295171` on `d9cd357`: static, race test suite, e2e smoke,
-  and image build/push all success.
+- Main CI `49706660570` on `1352bb8`: static, race test suite, e2e smoke,
+  and image build/push all success. Main CI `49705295171` on `d9cd357` also
+  passed all four jobs.
 - Independent audits during PRC: security audit (7 blockers / 7 majors
   triaged into fixes), readiness audit, and final Claude Opus advisor review
   (six quick gaps fixed in #25/#26). Advisor classification after fixes:
   mock-PMS pilot RC once deployed and smoked; production gates listed below.
 - Final staging smoke with real DeepSeek, tightened script run
-  `1797389820-1813535`, all 14 checks passed: `/healthz`, login/CSRF, signed
+  `1797390354-1838163`, all 14 checks passed: `/healthz`, login/CSRF, signed
   mock webhook with `property_external_id`, inbox draft, approve POST,
   `this run's draft message reached sent state`, escalation webhook,
   `escalation surfaced on this run's conversation`, sandbox eval no failing
   cases, and logout redirects. `SKIP_METRICS=1` was used because metrics is
-  internal-only; public `/metrics` returned 404.
+  internal-only; public `/metrics` returned 404. Previous PRC smoke runs
+  `1797389820-1813535` and `1797387876-1663628` also passed.
 - Staging UI check: login HTML contains `data-bs-theme`, theme toggle,
   `tabler.min.css`, htmx, and CSRF markers. Agent-role login on staging saw
   no access credential form and no seeded door/Wi-Fi secrets in property
