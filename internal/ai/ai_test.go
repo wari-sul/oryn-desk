@@ -175,6 +175,7 @@ func TestGuardrailAllowsGroundedClaims(t *testing.T) {
 	}
 	for _, reply := range []string{
 		"The Wi-Fi password isn't included in the listing; I'll check with the host.",
+		"The Wi-Fi password is recorded in the listing; please check there.",
 		"Wi-Fi details can be shared closer to check-in.",
 		"The door code isn't set yet; the host will follow up.",
 	} {
