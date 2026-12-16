@@ -14,7 +14,7 @@ import (
 
 const propertyColumns = `id, tenant_id, integration_id, external_id, name, address, timezone,
 	check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, door_code_mode,
-	archived_at, ai_replies_enabled, reply_instructions, host_tone,
+	archived_at, ai_replies_enabled, reply_instructions, hold_topics, host_tone,
 	wifi_name, wifi_password, door_code, access_instructions, metadata, created_at, updated_at`
 
 const integrationColumns = `id, tenant_id, provider, external_account_id, encrypted_credentials,
@@ -29,7 +29,7 @@ func scanProperty(row rowScanner) (Property, error) {
 	err := row.Scan(&p.ID, &p.TenantID, &p.IntegrationID, &p.ExternalID, &p.Name, &p.Address,
 		&p.Timezone, &p.CheckInTime, &p.CheckOutTime, &p.PreCheckinWindowHours, &p.AutopilotEnabled,
 		&p.DoorCodeMode, &p.ArchivedAt, &p.AIRepliesEnabled, &p.ReplyInstructions,
-		&p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
+		&p.HoldTopics, &p.HostTone, &p.WifiName, &p.WifiPassword, &p.DoorCode, &p.AccessInstructions, &p.Metadata,
 		&p.CreatedAt, &p.UpdatedAt)
 	return p, err
 }

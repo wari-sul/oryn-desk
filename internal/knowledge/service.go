@@ -150,13 +150,13 @@ func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uu
 			       p.pre_checkin_window_hours,
 			       COALESCE(NULLIF(p.host_tone, ''), NULLIF(t.settings->>'host_tone', ''), 'warm_professional'),
 			       p.wifi_name, p.wifi_password, p.door_code, p.access_instructions,
-			       p.door_code_mode, p.archived_at, p.ai_replies_enabled, p.reply_instructions
+			       p.door_code_mode, p.archived_at, p.ai_replies_enabled, p.reply_instructions, p.hold_topics
 			FROM properties p
 			JOIN tenants t ON t.id = p.tenant_id
 			WHERE p.tenant_id = $1 AND p.id = $2`, tenantID, propertyID).
 			Scan(&pc.PropertyName, &pc.PropertyAddress, &pc.Timezone, &pc.CheckInTime, &pc.CheckOutTime,
 				&windowHours, &pc.HostTone, &wifiName, &wifiPassword, &doorCode, &inst,
-				&doorCodeMode, &archivedAt, &pc.AIRepliesEnabled, &pc.ReplyInstructions)
+				&doorCodeMode, &archivedAt, &pc.AIRepliesEnabled, &pc.ReplyInstructions, &pc.HoldTopics)
 		if err != nil {
 			return fmt.Errorf("knowledge: load property: %w", err)
 		}

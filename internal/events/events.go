@@ -59,6 +59,29 @@ const (
 	AuthorHost        = "host"
 )
 
+const (
+	HoldTopicEarlyLate    = "early_late"
+	HoldTopicPricingFees  = "pricing_fees"
+	HoldTopicPets         = "pets"
+	HoldTopicCancellation = "cancellation"
+)
+
+var HoldTopics = []string{
+	HoldTopicEarlyLate,
+	HoldTopicPricingFees,
+	HoldTopicPets,
+	HoldTopicCancellation,
+}
+
+func IsHoldTopic(topic string) bool {
+	for _, t := range HoldTopics {
+		if t == topic {
+			return true
+		}
+	}
+	return false
+}
+
 func ValidRole(s string) bool {
 	return s == RoleOwner || s == RoleManager || s == RoleAgent
 }

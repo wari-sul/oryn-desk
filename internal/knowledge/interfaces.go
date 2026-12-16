@@ -75,6 +75,7 @@ type PropertyContext struct {
 	DoorCodeMissingPhone bool
 	AIRepliesEnabled     bool
 	ReplyInstructions    string
+	HoldTopics           []string
 	Archived             bool
 }
 
