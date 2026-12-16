@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
+
+	"github.com/wari-sul/oryn-desk/internal/pms"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
 
 type webhookResponse struct {
@@ -37,12 +39,7 @@ func (s *Server) handleMockWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.messaging.HandleWebhook(r.Context(), "mock", sig, body)
 	if err != nil {
-		msg := strings.ToLower(err.Error())
-		if strings.Contains(msg, "signature") || strings.Contains(msg, "unauthorized") {
-			writeText(w, http.StatusUnauthorized, "invalid signature\n")
-			return
-		}
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		writeWebhookError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -52,4 +49,24 @@ func (s *Server) handleMockWebhook(w http.ResponseWriter, r *http.Request) {
 		ConversationID: result.ConversationID.String(),
 		Duplicate:      result.Duplicate,
 	})
+}
+
+// writeWebhookError maps sentinel errors to client statuses without
+// echoing payloads. Unknown and inactive integrations share one 404
+// response so the endpoint does not reveal which accounts exist.
+func writeWebhookError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, pms.ErrInvalidWebhookPayload):
+		http.Error(w, "invalid payload", http.StatusBadRequest)
+	case errors.Is(err, workflow.ErrInvalidSignature),
+		errors.Is(err, pms.ErrInvalidWebhookSignature),
+		errors.Is(err, pms.ErrEmptyWebhookSignature):
+		http.Error(w, "invalid signature", http.StatusUnauthorized)
+	case errors.Is(err, workflow.ErrIntegrationNotFound),
+		errors.Is(err, workflow.ErrIntegrationInactive),
+		errors.Is(err, pms.ErrUnknownProvider):
+		writeText(w, http.StatusNotFound, "not found\n")
+	default:
+		http.Error(w, "internal error", http.StatusInternalServerError)
+	}
 }

@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -108,6 +109,9 @@ type mockKnowledge struct {
 	importCalls   int
 	lastFreeText  string
 	lastFormField string
+	// redacted mimics PG AssembleContext outside the window: no access fields.
+	redacted      bool
+	sandboxAccess knowledge.AccessDetails
 }
 
 func (m *mockKnowledge) GetBundle(context.Context, uuid.UUID, uuid.UUID) (knowledge.KnowledgeBundle, error) {
@@ -144,11 +148,20 @@ func (m *mockKnowledge) ImportFromPMS(context.Context, uuid.UUID, uuid.UUID, jso
 	return nil
 }
 func (m *mockKnowledge) AssembleContext(_ context.Context, _ uuid.UUID, propID uuid.UUID, _ *uuid.UUID, _ time.Time) (knowledge.PropertyContext, error) {
+	if m.redacted {
+		return knowledge.PropertyContext{
+			PropertyID: propID, PropertyName: "Test Villa", HostTone: "warm_professional",
+			GuestLanguage: "en", AccessEligible: false, AccessDeniedReason: "outside_pre_checkin_window",
+		}, nil
+	}
 	return knowledge.PropertyContext{
 		PropertyID: propID, PropertyName: "Test Villa", HostTone: "warm_professional",
 		GuestLanguage: "en", AccessEligible: true, DoorCode: "4242",
 		WifiName: "VillaWifi", WifiPassword: "secret-wifi", AccessInstructions: "Side gate",
 	}, nil
+}
+func (m *mockKnowledge) SandboxAccessDetails(context.Context, uuid.UUID, uuid.UUID) (knowledge.AccessDetails, error) {
+	return m.sandboxAccess, nil
 }
 
 type mockSync struct {
@@ -206,16 +219,20 @@ func (m *mockAI) RunEval(_ context.Context, cases []ai.EvalCase) ([]ai.EvalResul
 }
 
 type mockMessaging struct {
-	mu        sync.Mutex
-	simCalls  int
-	lastBody  string
-	lastLang  string
-	webhookOK bool
+	mu         sync.Mutex
+	simCalls   int
+	lastBody   string
+	lastLang   string
+	webhookOK  bool
+	webhookErr error
 }
 
 func (m *mockMessaging) HandleWebhook(_ context.Context, _, sig string, _ []byte) (workflow.IngestResult, error) {
 	if sig != "valid-sig" {
-		return workflow.IngestResult{}, fmt.Errorf("invalid signature")
+		return workflow.IngestResult{}, fmt.Errorf("workflow: verify webhook: %w", workflow.ErrInvalidSignature)
+	}
+	if m.webhookErr != nil {
+		return workflow.IngestResult{}, m.webhookErr
 	}
 	return workflow.IngestResult{MessageID: testMsgID, ConversationID: testConvID, Duplicate: false}, nil
 }
@@ -712,6 +729,142 @@ func TestMockWebhook(t *testing.T) {
 		h.handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusRequestEntityTooLarge {
 			t.Fatalf("code=%d want 413", rec.Code)
+		}
+	})
+	t.Run("sentinel error mapping", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			err      error
+			wantCode int
+			wantBody string
+		}{
+			{"malformed payload", fmt.Errorf("workflow: parse webhook: %w", pms.ErrInvalidWebhookPayload), http.StatusBadRequest, "invalid payload"},
+			{"invalid signature", fmt.Errorf("workflow: verify webhook: %w", pms.ErrInvalidWebhookSignature), http.StatusUnauthorized, "invalid signature"},
+			{"missing signature", fmt.Errorf("workflow: verify webhook: %w", pms.ErrEmptyWebhookSignature), http.StatusUnauthorized, "invalid signature"},
+			{"integration not found", workflow.ErrIntegrationNotFound, http.StatusNotFound, "not found"},
+			{"integration inactive", workflow.ErrIntegrationInactive, http.StatusNotFound, "not found"},
+			{"unknown provider", fmt.Errorf("workflow: get adapter %q: %w", "mock", pms.ErrUnknownProvider), http.StatusNotFound, "not found"},
+			{"generic error", errors.New("boom"), http.StatusInternalServerError, "internal error"},
+		}
+		bodies := map[string]string{}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				h := newHarness(t, true)
+				h.messaging.webhookErr = tc.err
+				payload := `{"type":"message","body":"secret-marker-payload"}`
+				req := httptest.NewRequest("POST", "/webhooks/pms/mock", strings.NewReader(payload))
+				req.Header.Set("X-ORYN-Signature", "valid-sig")
+				rec := httptest.NewRecorder()
+				h.handler.ServeHTTP(rec, req)
+				if rec.Code != tc.wantCode {
+					t.Fatalf("code=%d want %d body=%s", rec.Code, tc.wantCode, rec.Body.String())
+				}
+				if !strings.Contains(rec.Body.String(), tc.wantBody) {
+					t.Fatalf("body=%q want containing %q", rec.Body.String(), tc.wantBody)
+				}
+				if strings.Contains(rec.Body.String(), "secret-marker-payload") {
+					t.Fatalf("error response echoed payload: %s", rec.Body.String())
+				}
+				bodies[tc.name] = rec.Body.String()
+			})
+		}
+		// Unknown and inactive must be indistinguishable (account enumeration).
+		if bodies["integration not found"] != bodies["integration inactive"] || bodies["integration not found"] != bodies["unknown provider"] {
+			t.Fatalf("404 bodies differ: notfound=%q inactive=%q unknown=%q",
+				bodies["integration not found"], bodies["integration inactive"], bodies["unknown provider"])
+		}
+	})
+}
+
+func TestSandboxPreCheckinSimulation(t *testing.T) {
+	owner := ownerPrincipal()
+	inquiryRes := uuid.MustParse("99999999-9999-4999-8999-999999999999")
+
+	newRedacted := func(t *testing.T) *harness {
+		t.Helper()
+		h := newHarness(t, true)
+		h.knowledge.redacted = true
+		h.knowledge.sandboxAccess = knowledge.AccessDetails{
+			DoorCode: "9876", WifiName: "HomeWifi", WifiPassword: "wifi-secret-pass",
+			AccessInstructions: "Keypad on the left.",
+		}
+		return h
+	}
+
+	t.Run("inside window fills access from property record", func(t *testing.T) {
+		h := newRedacted(t)
+		form := formWithCSRF(url.Values{
+			"property_id": {testPropID.String()}, "reservation_id": {inquiryRes.String()},
+			"message": {"What is the door code?"}, "pre_checkin": {"true"},
+		})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox=%d body=%s", rec.Code, rec.Body.String()[:min(400, len(rec.Body.String()))])
+		}
+		ctx := h.ai.lastReq.Context
+		if !h.ai.lastReq.Sandbox {
+			t.Fatalf("Sandbox=false, want true")
+		}
+		if !ctx.AccessEligible || ctx.AccessDeniedReason != "" {
+			t.Fatalf("eligible=%v reason=%q, want true with empty reason", ctx.AccessEligible, ctx.AccessDeniedReason)
+		}
+		if ctx.DoorCode != "9876" || ctx.WifiName != "HomeWifi" || ctx.WifiPassword != "wifi-secret-pass" || ctx.AccessInstructions != "Keypad on the left." {
+			t.Fatalf("access fields = code=%q wifi=%q pass=%q inst=%q", ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
+		}
+	})
+
+	t.Run("inside window via within_pre_checkin_window alias", func(t *testing.T) {
+		h := newRedacted(t)
+		form := formWithCSRF(url.Values{
+			"property_id": {testPropID.String()}, "message": {"door code?"},
+			"within_pre_checkin_window": {"true"},
+		})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox=%d", rec.Code)
+		}
+		ctx := h.ai.lastReq.Context
+		if !ctx.AccessEligible || ctx.DoorCode != "9876" || ctx.WifiPassword != "wifi-secret-pass" {
+			t.Fatalf("eligible=%v code=%q pass=%q", ctx.AccessEligible, ctx.DoorCode, ctx.WifiPassword)
+		}
+	})
+
+	for name, extra := range map[string]url.Values{
+		"absent checkbox": {"property_id": {testPropID.String()}, "message": {"door code?"}},
+		"unchecked checkbox": {
+			"property_id": {testPropID.String()}, "message": {"door code?"}, "pre_checkin": {"false"},
+		},
+	} {
+		t.Run("outside window clears access: "+name, func(t *testing.T) {
+			h := newRedacted(t)
+			// Even with a knowledge layer that would return access, the
+			// outside-window sandbox context must stay empty.
+			form := formWithCSRF(extra)
+			rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("sandbox=%d", rec.Code)
+			}
+			ctx := h.ai.lastReq.Context
+			if ctx.AccessEligible {
+				t.Fatalf("AccessEligible=true, want false")
+			}
+			if ctx.DoorCode != "" || ctx.WifiName != "" || ctx.WifiPassword != "" || ctx.AccessInstructions != "" {
+				t.Fatalf("access leaked: code=%q wifi=%q pass=%q inst=%q", ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
+			}
+		})
+	}
+
+	t.Run("outside window clears populated context", func(t *testing.T) {
+		h := newHarness(t, true) // AssembleContext returns populated eligible access.
+		form := formWithCSRF(url.Values{"property_id": {testPropID.String()}, "message": {"door code?"}})
+		rec := h.do(t, "POST", "/sandbox/run", owner, form, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sandbox=%d", rec.Code)
+		}
+		ctx := h.ai.lastReq.Context
+		if ctx.AccessEligible || ctx.DoorCode != "" || ctx.WifiName != "" || ctx.WifiPassword != "" || ctx.AccessInstructions != "" {
+			t.Fatalf("populated access leaked: eligible=%v code=%q wifi=%q pass=%q inst=%q",
+				ctx.AccessEligible, ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
 		}
 	})
 }

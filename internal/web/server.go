@@ -114,7 +114,7 @@ func NewServer(d Deps) (*Server, error) {
 	mux.Handle("POST /switch-tenant", RequireAuth(RequireCSRF(http.HandlerFunc(s.HandleSwitchTenant))))
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 	s.RegisterDashboardRoutes(mux, RequireAuth, RequireRole, RequireCSRF)
-	s.handler = s.recoverMiddleware(s.authMiddleware(mux))
+	s.handler = securityHeadersMiddleware(s.recoverMiddleware(s.authMiddleware(mux)))
 	return s, nil
 }
 
@@ -157,6 +157,22 @@ func (s *Server) Serve(ctx context.Context, addr string) error {
 		}
 		return err
 	}
+}
+
+// Conservative CSP: vendored same-origin assets plus the inline bootstrap
+// script and HTMX-driven inline styles used by the layout.
+const contentSecurityPolicyHeader = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+func securityHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", contentSecurityPolicyHeader)
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {

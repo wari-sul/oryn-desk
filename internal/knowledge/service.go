@@ -194,6 +194,23 @@ func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uu
 	return pc, nil
 }
 
+// SandboxAccessDetails returns raw property access fields regardless of
+// reservation eligibility. Sandbox-only: production paths must use the
+// AssembleContext access gate.
+func (s *PGService) SandboxAccessDetails(ctx context.Context, tenantID, propertyID uuid.UUID) (AccessDetails, error) {
+	var d AccessDetails
+	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT door_code, wifi_name, wifi_password, access_instructions
+			FROM properties WHERE tenant_id = $1 AND id = $2`, tenantID, propertyID).
+			Scan(&d.DoorCode, &d.WifiName, &d.WifiPassword, &d.AccessInstructions)
+	})
+	if err != nil {
+		return AccessDetails{}, fmt.Errorf("knowledge: sandbox access details: %w", err)
+	}
+	return d, nil
+}
+
 func extractHouseRules(bundle KnowledgeBundle) string {
 	for _, item := range bundle.Items {
 		if len(item.Fields) == 0 {

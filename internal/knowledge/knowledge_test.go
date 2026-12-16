@@ -314,3 +314,21 @@ func TestAssembleContextAccessGate(t *testing.T) {
 		}
 	})
 }
+
+func TestSandboxAccessDetails(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenant(t, e, tenantA, "a")
+		prop := seedProperty(t, e, tenantA)
+
+		d, err := e.svc.SandboxAccessDetails(e.ctx, tenantA, prop)
+		if err != nil {
+			t.Fatalf("SandboxAccessDetails: %v", err)
+		}
+		if d.DoorCode != "9876" || d.WifiName != "HomeWifi" || d.WifiPassword != "wifi-secret-pass" || d.AccessInstructions != "Keypad on the left." {
+			t.Fatalf("details = %+v, want seeded property access fields", d)
+		}
+		if _, err := e.svc.SandboxAccessDetails(e.ctx, tenantB, prop); err == nil {
+			t.Fatal("tenant B SandboxAccessDetails on tenant A property succeeded, want error")
+		}
+	})
+}
