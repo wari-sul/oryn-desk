@@ -1,0 +1,39 @@
+{{define "guest_signin.html"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Simulate a guest - ORYN Desk</title>
+<link rel="stylesheet" href="/static/tabler.min.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="page">
+  <div class="page-body">
+    <div class="container-xl">
+      <div class="login-wrap">
+        <div class="card">
+          <div class="card-body">
+            <div class="page-pretitle">Guest simulation</div>
+            <h1 class="page-title mb-3">Simulate a guest</h1>
+            <p class="text-secondary">Enter the access code from the property Simulate tab to chat as the guest.</p>
+            {{if .Error}}<div class="alert alert-warning" role="alert">{{.Error}}</div>{{end}}
+            <form method="post" action="/guest/sign-in">
+              <div class="mb-3">
+                <label class="form-label" for="guest-code">Access code</label>
+                <input class="form-control" id="guest-code" name="code" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Access code" enterkeyhint="go">
+              </div>
+              <button class="btn btn-primary w-100" type="submit">Sign in</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<link rel="stylesheet" href="/static/icons/tabler-icons.min.css">
+</body>
+</html>
+{{end}}

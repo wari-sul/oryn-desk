@@ -414,6 +414,7 @@ type mockInbox struct {
 func (m *mockInbox) ListConversations(context.Context, uuid.UUID) ([]workflow.ConversationSummary, error) {
 	return []workflow.ConversationSummary{{
 		ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
+		Channel:     "airbnb",
 		LastMessage: "What time is check-in?", PendingDrafts: 1, OpenActionItems: 1,
 	}}, nil
 }
@@ -426,6 +427,7 @@ func (m *mockInbox) GetConversation(context.Context, uuid.UUID, uuid.UUID) (work
 	return workflow.ConversationDetail{
 		Conversation: workflow.ConversationSummary{
 			ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
+			Channel: "airbnb",
 		},
 		PropertyID: testPropID, ReservationStatus: "confirmed", CheckIn: &checkIn, CheckOut: &checkOut,
 		Messages: []workflow.MessageView{{

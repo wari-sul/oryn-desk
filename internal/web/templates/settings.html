@@ -96,7 +96,7 @@
         {{if .Audit}}
         <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr></thead>
-          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td><td>{{humanize .Action}}</td><td class="text-secondary">{{if .Target}}{{if len .Target}}{{.Target}}{{else}}-{{end}}{{else}}-{{end}}</td><td class="text-secondary">{{actorName .ActorUserID $.ActorNames}}</td></tr>{{end}}</tbody>
+          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td><td>{{humanize .Action}}</td><td class="text-secondary">{{auditTargetEntry . $.AuditTargets}}</td><td class="text-secondary">{{actorName .ActorUserID $.ActorNames}}</td></tr>{{end}}</tbody>
         </table></div>
         {{else}}<p class="text-secondary mb-0 p-3">No audit entries yet.</p>{{end}}
       </div>

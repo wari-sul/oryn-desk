@@ -67,6 +67,13 @@
 .card > .card-header .card-title { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
 .card > .card-header .btn { flex-shrink: 0; }
 
+/* row-deck equalizes card heights on desktop by making each column a flex
+   container. On phones that squeezes cards side by side instead of
+   stacking them, so columns go back to block below the lg breakpoint. */
+@media (max-width: 991.98px) {
+  .row-deck > [class*="col"] { display: block; }
+}
+
 /* Knowledge sections keep author line breaks in display and editing. */
 .knowledge-body { white-space: pre-wrap; overflow-wrap: break-word; }
 textarea.knowledge-input { white-space: pre-wrap; }

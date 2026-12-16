@@ -1,45 +1,16 @@
 package web
 
 import (
-	"bytes"
-	"context"
-	"log/slog"
-	"net/http"
-	"net/http/httptest"
+	"encoding/json"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
-	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
-
-func TestSanitizedPath(t *testing.T) {
-	token := "secret-token-value-123"
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"/t/" + token, "/t/[redacted]"},
-		{"/t/" + token + "/feed", "/t/[redacted]/feed"},
-		{"/t/" + token + "/messages", "/t/[redacted]/messages"},
-		{"/t", "/t/[redacted]"},
-		{"/t/", "/t/[redacted]"},
-		{"/inbox", "/inbox"},
-		{"/properties/abc", "/properties/abc"},
-		{"/", "/"},
-	}
-	for _, tc := range cases {
-		if got := sanitizedPath(tc.in); got != tc.want {
-			t.Errorf("sanitizedPath(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-		if strings.Contains(sanitizedPath(tc.in), token) {
-			t.Errorf("sanitizedPath(%q) leaks the token", tc.in)
-		}
-	}
-}
 
 func TestActionTimePropertyZone(t *testing.T) {
 	at := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
@@ -86,11 +57,11 @@ func TestDashboardDeepLinks(t *testing.T) {
 			Email:    "owner@example.com", Role: "owner", CSRFToken: "csrf",
 		},
 		DashboardUrgent: []workflow.ActionItemView{
-			{ID: uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), Title: "With thread", ConversationID: &conv, Priority: "urgent", Status: "open"},
-			{ID: noConvID, Title: "No thread", Priority: "high", Status: "open"},
+			{ID: uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), Title: "With thread", ConversationID: &conv, Priority: "urgent", Status: "open", Channel: "booking"},
+			{ID: noConvID, Title: "No thread", Priority: "high", Status: "open", Channel: "vrbo"},
 		},
 		DashboardOpen: []workflow.ActionItemView{
-			{ID: uuid.MustParse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), Title: "Open with thread", ConversationID: &conv, Kind: "follow_up", Status: "open"},
+			{ID: uuid.MustParse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), Title: "Open with thread", ConversationID: &conv, Kind: "follow_up", Status: "open", Channel: "direct"},
 		},
 	}
 	var b strings.Builder
@@ -106,6 +77,11 @@ func TestDashboardDeepLinks(t *testing.T) {
 	}
 	if strings.Contains(body, `href="/action-items?filter=all">`) {
 		t.Fatalf("bare list links remain for deep-linkable items")
+	}
+	for _, want := range []string{"Booking.com", "Vrbo", "Direct"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("dashboard missing channel badge %q", want)
+		}
 	}
 }
 
@@ -137,90 +113,100 @@ func TestSettingsLastSyncedIsLabeled(t *testing.T) {
 	}
 }
 
-func TestGuestTokenAbsentFromLogsAndMetrics(t *testing.T) {
-	const token = "metric-secret-token-1"
-	thread := workflow.TestThread{
-		ConversationID: uuid.MustParse("33333333-3333-4333-8333-333333333333"),
-		PropertyName:   "Harbor View Apartment",
-		Messages: []workflow.TestThreadMessage{{
-			ID:        uuid.MustParse("77777777-7777-4777-8777-777777777777"),
-			Direction: "inbound", Author: "guest", Body: "Hello",
-			Language: "en", Status: "received", CreatedAt: time.Now(),
-		}},
+func TestAuditLabelReadable(t *testing.T) {
+	propID := uuid.MustParse("55555555-5555-4555-8555-555555555555")
+	unknownProp := uuid.MustParse("66666666-6666-4666-8666-666666666666")
+	draftID := uuid.MustParse("44444444-4444-4444-8444-444444444444")
+	names := map[string]string{propID.String(): "Harbor View Apartment"}
+	cases := []struct {
+		action string
+		target string
+		want   string
+	}{
+		{"property.updated", propID.String(), "Harbor View Apartment"},
+		{"property.access.update", unknownProp.String(), "Property"},
+		{"draft.approved", draftID.String(), "Draft"},
+		{"reply.sent", draftID.String(), "Reply"},
+		{"message.retry", draftID.String(), "Message"},
+		{"conversation.property.set", draftID.String(), "Conversation"},
+		{"testchat.link_created", draftID.String(), "Simulation"},
+		{"action_item.resolved", draftID.String(), "Action item"},
+		{"knowledge.section_created", draftID.String(), "Knowledge"},
+		{"settings.tone", draftID.String(), "Settings"},
 	}
-	var logs bytes.Buffer
-	srv := &Server{
-		testchat: fixedTestChat{thread: thread},
-		registry: events.NewRegistry(),
-		logger:   slog.New(slog.NewJSONHandler(&logs, nil)),
-	}
-
-	newGuestReq := func(method, target, body string) *http.Request {
-		var r *http.Request
-		if body == "" {
-			r = httptest.NewRequest(method, target, nil)
-		} else {
-			r = httptest.NewRequest(method, target, strings.NewReader(body))
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	entries := make([]workflow.AuditEntryView, 0, len(cases))
+	labels := map[string]string{}
+	for _, tc := range cases {
+		en := workflow.AuditEntryView{
+			ID: uuid.New(), Action: tc.action, Target: tc.target, CreatedAt: time.Now(),
 		}
-		r.Host = "example.com"
-		r.SetPathValue("token", token)
-		return r
+		if got := auditLabel(en, names); got != tc.want {
+			t.Errorf("auditLabel(%q) = %q, want %q", tc.action, got, tc.want)
+		}
+		entries = append(entries, en)
+		labels[en.ID.String()] = auditLabel(en, names)
 	}
-
-	srv.guestPage(httptest.NewRecorder(), newGuestReq("GET", "/t/"+token, ""))
-	srv.guestFeed(httptest.NewRecorder(), newGuestReq("GET", "/t/"+token+"/feed", ""))
-	post := newGuestReq("POST", "/t/"+token+"/messages", "body=hello")
-	post.Header.Set("Origin", "http://example.com")
-	srv.guestPost(httptest.NewRecorder(), post)
-	srv.logInternalError(newGuestReq("GET", "/t/"+token, ""), "web: test op", errBoomInternal)
-
-	if strings.Contains(logs.String(), token) {
-		t.Fatalf("logs leaked the token: %s", logs.String())
+	tmpls, err := dashboardTemplates()
+	if err != nil {
+		t.Fatal(err)
 	}
-	var metrics bytes.Buffer
-	srv.registry.Write(&metrics)
-	if strings.Contains(metrics.String(), token) {
-		t.Fatalf("metrics leaked the token: %s", metrics.String())
+	data := dashboardData{
+		Title:     "Settings",
+		Principal: &Principal{UserID: uuid.MustParse("22222222-2222-4222-8222-222222222222"), TenantID: uuid.MustParse("11111111-1111-4111-8111-111111111111"), Role: "owner", CSRFToken: "csrf"},
+		Audit:     entries, AuditTargets: labels,
+	}
+	var b strings.Builder
+	if err := tmpls["settings.html"].ExecuteTemplate(&b, "settings.html", data); err != nil {
+		t.Fatal(err)
+	}
+	body := b.String()
+	for _, tc := range cases {
+		if strings.Contains(body, tc.target) {
+			t.Fatalf("audit table leaked raw target %q", tc.target)
+		}
+	}
+	for _, want := range []string{"Harbor View Apartment", "Draft", "Simulation", "Knowledge", "Action item", "Settings"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("audit table missing readable target %q", want)
+		}
 	}
 }
 
-var errBoomInternal = errTestInternal()
-
-func errTestInternal() error { return context.DeadlineExceeded }
-
-type fixedTestChat struct {
-	thread workflow.TestThread
-}
-
-func (f fixedTestChat) CreateTestBooking(context.Context, uuid.UUID, uuid.UUID, workflow.CreateTestBookingInput) (workflow.CreatedTestBooking, error) {
-	return workflow.CreatedTestBooking{}, workflow.ErrNotFound
-}
-
-func (f fixedTestChat) PostGuestMessage(_ context.Context, token, body, _ string) (uuid.UUID, error) {
-	if token == "" || strings.TrimSpace(body) == "" {
-		return uuid.Nil, workflow.ErrValidation
+func TestGuestFeedKeysMatchTemplate(t *testing.T) {
+	raw, err := templatesFS.ReadFile("templates/guest_chat.html")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return uuid.MustParse("77777777-7777-4777-8777-777777777777"), nil
-}
-
-func (f fixedTestChat) ListTestThread(_ context.Context, token string) (workflow.TestThread, error) {
-	if token == "" {
-		return workflow.TestThread{}, workflow.ErrTestLinkNotFound
+	var sample guestMessage
+	encoded, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return f.thread, nil
+	var decoded map[string]any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	// Every m.<key> the polling script reads must be a real feed key,
+	// otherwise new messages render as empty bubbles after the first poll.
+	seen := map[string]bool{}
+	for _, m := range guestFeedKeyRe.FindAllSubmatch(raw, -1) {
+		key := string(m[1])
+		seen[key] = true
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("guest poll reads m.%s, but the feed JSON has keys %s", key, string(encoded))
+		}
+	}
+	for _, want := range []string{"id", "from", "body", "at"} {
+		if !seen[want] {
+			t.Fatalf("guest poll never reads m.%s", want)
+		}
+	}
 }
 
-func (f fixedTestChat) RevokeTestLink(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
-	return nil
-}
-
-func (f fixedTestChat) ListTestLinks(context.Context, uuid.UUID, uuid.UUID) ([]workflow.TestLinkView, error) {
-	return nil, nil
-}
+var guestFeedKeyRe = regexp.MustCompile(`\bm\.([A-Za-z_][A-Za-z0-9_]*)`)
 
 func TestGuestTemplatesHaveNoInternalContent(t *testing.T) {
-	for _, name := range []string{"guest_chat.html", "guest_unknown.html"} {
+	for _, name := range []string{"guest_chat.html", "guest_signin.html"} {
 		raw, err := templatesFS.ReadFile("templates/" + name)
 		if err != nil {
 			t.Fatal(err)
@@ -232,7 +218,7 @@ func TestGuestTemplatesHaveNoInternalContent(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"guest_chat.html", "guest_unknown.html"} {
+	for _, name := range []string{"guest_chat.html", "guest_signin.html"} {
 		raw, err := templatesFS.ReadFile("templates/" + name)
 		if err != nil {
 			t.Fatal(err)

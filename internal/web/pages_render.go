@@ -26,6 +26,9 @@ type dashboardData struct {
 
 	Memberships []MembershipInfo
 
+	// AuditTargets maps audit entry IDs to readable target labels.
+	AuditTargets map[string]string
+
 	Conversations []workflow.ConversationSummary
 	Detail        *workflow.ConversationDetail
 	// SimulateQueued marks a just-simulated thread so the template can

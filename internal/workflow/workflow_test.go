@@ -482,6 +482,9 @@ func TestInboxListAndDetail(t *testing.T) {
 		if list[0].LastMessage != "Conv2 latest" || list[0].PendingDrafts != 2 || list[0].OpenActionItems != 1 {
 			t.Fatalf("conv2 summary = %+v", list[0])
 		}
+		if list[0].Channel != "mock" {
+			t.Fatalf("conv2 channel = %q, want mock", list[0].Channel)
+		}
 		if list[1].LastMessage != "Second guest message" || list[1].PendingDrafts != 1 || list[1].OpenActionItems != 1 {
 			t.Fatalf("conv1 summary = %+v", list[1])
 		}
@@ -516,6 +519,9 @@ func TestInboxListAndDetail(t *testing.T) {
 		}
 		if detail.Conversation.ID != s.conversationID || detail.Conversation.PendingDrafts != 1 || detail.Conversation.OpenActionItems != 1 {
 			t.Fatalf("detail summary = %+v", detail.Conversation)
+		}
+		if detail.Conversation.Channel != "mock" {
+			t.Fatalf("detail channel = %q, want mock", detail.Conversation.Channel)
 		}
 
 		d2, err := e.inbox.GetConversation(e.ctx, tenantA, conv2)

@@ -345,12 +345,7 @@ func (m *mockSections) SaveImportedSections(_ context.Context, tenantID, propert
 	return created, nil
 }
 
-const (
-	validTestToken   = "test-token-abc123"
-	otherTestToken   = "other-token-xyz789"
-	secretLogToken   = "secret-log-token-456"
-	archivedTestLink = "archived-link-token"
-)
+const validTestToken = "SEAS-1DE2-021X"
 
 type mockTestChat struct {
 	mu      sync.Mutex
@@ -362,10 +357,10 @@ type mockTestChat struct {
 	postErr error
 }
 
-func testThreadMessage(direction, author, body, status string) workflow.TestThreadMessage {
+func testThreadMessage(direction, author, body, status string, at time.Time) workflow.TestThreadMessage {
 	return workflow.TestThreadMessage{
 		ID: testMsgID, Direction: direction, Author: author,
-		Body: body, Language: "en", Status: status, CreatedAt: time.Now(),
+		Body: body, Language: "en", Status: status, CreatedAt: at,
 	}
 }
 
@@ -375,10 +370,11 @@ func newMockTestChat() *mockTestChat {
 	m := &mockTestChat{links: map[uuid.UUID][]workflow.TestLinkView{}}
 	m.thread = workflow.TestThread{
 		ConversationID: testConvID, PropertyName: "Harbor View Apartment",
+		Channel: "airbnb", Timezone: "America/New_York",
 		ReservationStatus: "confirmed", CheckIn: &checkIn, CheckOut: &checkOut,
 		Messages: []workflow.TestThreadMessage{
-			testThreadMessage("inbound", "guest", "What time is check-in?", "received"),
-			{ID: uuid.MustParse("88888888-8888-4888-8888-888888888888"), Direction: "outbound", Author: "host", Body: "Check-in is at 15:00.", Language: "en", Status: "sent", CreatedAt: time.Now()},
+			testThreadMessage("inbound", "guest", "What time is check-in?", "received", time.Date(2026, 6, 20, 19, 0, 0, 0, time.UTC)),
+			{ID: uuid.MustParse("88888888-8888-4888-8888-888888888888"), Direction: "outbound", Author: "host", Body: "Check-in is at 15:00.", Language: "en", Status: "sent", CreatedAt: time.Date(2026, 6, 20, 19, 5, 0, 0, time.UTC)},
 		},
 	}
 	m.links[testConvID] = []workflow.TestLinkView{{
@@ -428,7 +424,7 @@ func (m *mockTestChat) PostGuestMessage(_ context.Context, token, body, _ string
 func (m *mockTestChat) ListTestThread(_ context.Context, token string) (workflow.TestThread, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.listErr != nil && token == secretLogToken {
+	if m.listErr != nil {
 		return workflow.TestThread{}, m.listErr
 	}
 	if token != validTestToken {
@@ -474,7 +470,8 @@ func newMockFixedActions() *mockFixedActions {
 	at := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
 	return &mockFixedActions{items: []workflow.ActionItemView{{
 		ID: testActionID, PropertyID: &[]uuid.UUID{testPropID}[0], PropertyName: "Harbor View Apartment",
-		Kind: "damage", Title: "Check bathroom damage", Priority: "high", Status: "open", CreatedAt: at,
+		Channel: "vrbo",
+		Kind:    "damage", Title: "Check bathroom damage", Priority: "high", Status: "open", CreatedAt: at,
 	}}}
 }
 
@@ -1146,6 +1143,42 @@ func TestSectionsCRUD(t *testing.T) {
 				t.Fatalf("missing csrf POST %s = %d, want 403", path, rec.Code)
 			}
 		}
+		// A host-only topic body never prefills ?new=1 or gets saved into a guest-visible row.
+		const secretBody = "INTERNAL-ALARM-9944-NEVER-GUEST"
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{
+			"title": {"Alarm panel"}, "body": {secretBody},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("create alarm topic = %d", rec.Code)
+		}
+		rec = serveRequest(h, authedRequest(t, "GET", base+"?new=1", owner, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("new topic page = %d", rec.Code)
+		}
+		seg := rec.Body.String()
+		if i := strings.Index(seg, `id="topic-editor-form"`); i >= 0 {
+			formHTML := seg[i:]
+			if j := strings.Index(formHTML, "</form>"); j >= 0 {
+				formHTML = formHTML[:j]
+			}
+			if strings.Contains(formHTML, secretBody) {
+				t.Fatalf("new topic editor prefilled host-only section body")
+			}
+		} else {
+			t.Fatalf("new topic editor missing")
+		}
+		// Creating a new guest-visible topic never copies or leaks the host-only section body.
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{
+			"title": {"Pool hours"}, "body": {"Open 08:00 to 21:00."}, "visibility": {"guest"},
+		}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("create guest topic = %d", rec.Code)
+		}
+		for _, sec := range h.sections.secs[testPropID] {
+			if sec.Visibility == knowledge.VisibilityGuest && strings.Contains(sec.Body, secretBody) {
+				t.Fatalf("host-only section body saved into guest-visible row: %+v", sec)
+			}
+		}
 	})
 }
 
@@ -1392,8 +1425,8 @@ func TestTestBookingAndRevoke(t *testing.T) {
 	t.Run("links list in thread details and revoke", func(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := serveRequest(h, authedRequest(t, "GET", "/inbox/"+testConvID.String(), owner, nil))
-		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Test links") {
-			t.Fatalf("thread details must list test links: %d", rec.Code)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Simulation codes") {
+			t.Fatalf("thread details must list simulation codes: %d", rec.Code)
 		}
 		linkID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 		rec = serveRequest(h, authedRequest(t, "POST", "/inbox/"+testConvID.String()+"/test-links/"+linkID+"/revoke", owner, url.Values{}))
@@ -1407,40 +1440,40 @@ func TestTestBookingAndRevoke(t *testing.T) {
 	})
 }
 
-func TestGuestChat(t *testing.T) {
-	owner := ownerPrincipal()
-	_ = owner
-
-	t.Run("unknown token is a clear 404", func(t *testing.T) {
-		for _, path := range []string{"/t/does-not-exist", "/t/does-not-exist/feed"} {
-			h := newPropsHarness(t)
-			req := httptest.NewRequest("GET", path, nil)
-			req.Host = "example.com"
-			rec := httptest.NewRecorder()
-			h.handler.ServeHTTP(rec, req)
-			if rec.Code != http.StatusNotFound {
-				t.Fatalf("GET %s = %d, want 404", path, rec.Code)
-			}
-			if !strings.Contains(rec.Body.String(), "unavailable") {
-				t.Fatalf("GET %s must explain the link is unavailable", path)
-			}
-			assertGuestHeaders(t, rec)
-		}
-		h := newPropsHarness(t)
-		req := httptest.NewRequest("POST", "/t/does-not-exist/messages", strings.NewReader("body=hi"))
-		req.Host = "example.com"
+func guestAuthedRequest(method, path, code string, form url.Values) *http.Request {
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req := httptest.NewRequest(method, path, body)
+	req.Host = "example.com"
+	if form != nil {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if code != "" {
+		req.AddCookie(&http.Cookie{Name: "oryn_guest_code", Value: code})
+	}
+	if method != http.MethodGet && method != http.MethodHead {
 		req.Header.Set("Origin", "http://example.com")
-		rec := httptest.NewRecorder()
-		h.handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("POST unknown = %d, want 404", rec.Code)
-		}
-	})
+	}
+	return req
+}
 
-	t.Run("thread shows inbound and sent only", func(t *testing.T) {
+func guestCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "oryn_guest_code" {
+			return c
+		}
+	}
+	t.Fatalf("no guest cookie in response")
+	return nil
+}
+
+func TestGuestSignIn(t *testing.T) {
+	t.Run("sign-in page shows without a cookie", func(t *testing.T) {
 		h := newPropsHarness(t)
-		req := httptest.NewRequest("GET", "/t/"+validTestToken, nil)
+		req := httptest.NewRequest("GET", "/guest", nil)
 		req.Host = "example.com"
 		rec := httptest.NewRecorder()
 		h.handler.ServeHTTP(rec, req)
@@ -1448,15 +1481,117 @@ func TestGuestChat(t *testing.T) {
 			t.Fatalf("guest page = %d", rec.Code)
 		}
 		body := rec.Body.String()
+		for _, want := range []string{"Simulate a guest", "Access code", "guest-code"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("sign-in page missing %q", want)
+			}
+		}
+		if strings.Contains(body, "guest-body") {
+			t.Fatalf("chat must not render without a code")
+		}
+		assertGuestHeaders(t, rec)
+	})
+
+	t.Run("wrong expired and revoked codes share one error", func(t *testing.T) {
+		for _, code := range []string{"wrong-code", "expired-code", "revoked-code"} {
+			h := newPropsHarness(t)
+			rec := httptest.NewRecorder()
+			h.handler.ServeHTTP(rec, guestAuthedRequest("POST", "/guest/sign-in", "", url.Values{"code": {code}}))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("bad code %q = %d, want the sign-in page again", code, rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), "not valid") {
+				t.Fatalf("bad code %q must show the generic error", code)
+			}
+			for _, c := range rec.Result().Cookies() {
+				if c.Name == "oryn_guest_code" && c.Value != "" && c.MaxAge >= 0 {
+					t.Fatalf("bad code %q must not set a session cookie", code)
+				}
+			}
+		}
+	})
+
+	t.Run("valid code sets a scoped cookie", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, guestAuthedRequest("POST", "/guest/sign-in", "", url.Values{"code": {validTestToken}}))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/guest" {
+			t.Fatalf("sign-in = %d loc=%q, want 303 /guest", rec.Code, rec.Header().Get("Location"))
+		}
+		c := guestCookie(t, rec)
+		if c.Path != "/guest" {
+			t.Fatalf("cookie path = %q, want /guest", c.Path)
+		}
+		if !c.HttpOnly {
+			t.Fatalf("guest cookie must be HttpOnly")
+		}
+		if c.SameSite != http.SameSiteLaxMode {
+			t.Fatalf("guest cookie SameSite = %v, want Lax", c.SameSite)
+		}
+	})
+
+	t.Run("sign-in rate limits repeated guesses", func(t *testing.T) {
+		h := newPropsHarness(t)
+		var rec *httptest.ResponseRecorder
+		for i := 0; i < 11; i++ {
+			rec = httptest.NewRecorder()
+			h.handler.ServeHTTP(rec, guestAuthedRequest("POST", "/guest/sign-in", "", url.Values{"code": {"nope-guess"}}))
+		}
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Too many attempts") {
+			t.Fatalf("11th guess = %d, want the rate limit page", rec.Code)
+		}
+		if !strings.Contains(rec.Header().Get("Retry-After"), "60") {
+			t.Fatalf("rate limit must carry Retry-After")
+		}
+	})
+
+	t.Run("confusable letters map to digits", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, guestAuthedRequest("POST", "/guest/sign-in", "", url.Values{"code": {"seas-ide2-o21x"}}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("confusable code = %d, want 303 after O/0 and I/1 mapping", rec.Code)
+		}
+		if got := guestCookie(t, rec).Value; got != validTestToken {
+			t.Fatalf("cookie = %q, want normalized %q", got, validTestToken)
+		}
+	})
+
+	t.Run("sign-out clears the cookie", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, guestAuthedRequest("POST", "/guest/sign-out", validTestToken, url.Values{}))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/guest" {
+			t.Fatalf("sign-out = %d loc=%q", rec.Code, rec.Header().Get("Location"))
+		}
+		c := guestCookie(t, rec)
+		if c.MaxAge >= 0 || c.Path != "/guest" {
+			t.Fatalf("sign-out must clear the scoped cookie: %+v", c)
+		}
+	})
+}
+
+func TestGuestChat(t *testing.T) {
+	t.Run("chat shows inbound and sent only", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := guestAuthedRequest("GET", "/guest", validTestToken, nil)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("guest page = %d", rec.Code)
+		}
+		body := rec.Body.String()
 		for _, want := range []string{
-			"Harbor View Apartment", "What time is check-in?", "Check-in is at 15:00.",
+			"Simulating a guest on Airbnb", "Harbor View Apartment",
+			"What time is check-in?", "Check-in is at 15:00.",
 			"The host will reply", "guest-body", "setInterval", "noindex",
+			"Sign out",
 		} {
 			if !strings.Contains(body, want) {
 				t.Fatalf("guest page missing %q", want)
 			}
 		}
-		for _, leak := range []string{"csrf", "draft", "hx-post", "/inbox", "tabler.min.js", "layout"} {
+		for _, leak := range []string{"/t/", "csrf", "draft", "hx-post", "/inbox", "tabler.min.js", "layout"} {
 			if strings.Contains(strings.ToLower(body), leak) {
 				t.Fatalf("guest page leaked dashboard content %q", leak)
 			}
@@ -1464,10 +1599,19 @@ func TestGuestChat(t *testing.T) {
 		assertGuestHeaders(t, rec)
 	})
 
+	t.Run("bad cookie returns to sign-in with one error", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := guestAuthedRequest("GET", "/guest", "stale-code", nil)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "not valid") {
+			t.Fatalf("stale cookie = %d, want the generic sign-in error", rec.Code)
+		}
+	})
+
 	t.Run("feed is messages only", func(t *testing.T) {
 		h := newPropsHarness(t)
-		req := httptest.NewRequest("GET", "/t/"+validTestToken+"/feed", nil)
-		req.Host = "example.com"
+		req := guestAuthedRequest("GET", "/guest/feed", validTestToken, nil)
 		req.Header.Set("Accept", "application/json")
 		rec := httptest.NewRecorder()
 		h.handler.ServeHTTP(rec, req)
@@ -1493,12 +1637,27 @@ func TestGuestChat(t *testing.T) {
 				}
 			}
 		}
+		if out.Messages[0]["at"] != "Jun 20, 15:00" {
+			t.Fatalf("feed time = %v, want property-zone Jun 20, 15:00", out.Messages[0]["at"])
+		}
 		assertGuestHeaders(t, rec)
+	})
+
+	t.Run("feed without a cookie is a 404", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := guestAuthedRequest("GET", "/guest/feed", "", nil)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("anonymous feed = %d, want 404", rec.Code)
+		}
 	})
 
 	t.Run("cross-site post is rejected", func(t *testing.T) {
 		for name, setup := range map[string]func(*http.Request){
-			"no origin": func(r *http.Request) {},
+			"no origin": func(r *http.Request) {
+				r.Header.Del("Origin")
+			},
 			"null origin without metadata": func(r *http.Request) {
 				r.Header.Set("Origin", "null")
 			},
@@ -1512,9 +1671,7 @@ func TestGuestChat(t *testing.T) {
 		} {
 			t.Run(name, func(t *testing.T) {
 				h := newPropsHarness(t)
-				req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=hello"))
-				req.Host = "example.com"
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				req := guestAuthedRequest("POST", "/guest/messages", validTestToken, url.Values{"body": {"hello"}})
 				setup(req)
 				rec := httptest.NewRecorder()
 				h.handler.ServeHTTP(rec, req)
@@ -1525,24 +1682,29 @@ func TestGuestChat(t *testing.T) {
 		}
 	})
 
-	t.Run("same-origin post sends and redirects", func(t *testing.T) {
+	t.Run("post without a cookie redirects to sign-in", func(t *testing.T) {
 		h := newPropsHarness(t)
-		req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=hello+there"))
-		req.Host = "example.com"
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", "http://example.com")
+		req := guestAuthedRequest("POST", "/guest/messages", "", url.Values{"body": {"hello"}})
 		rec := httptest.NewRecorder()
 		h.handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/t/"+validTestToken {
-			t.Fatalf("post = %d loc=%q, want 303 to the thread", rec.Code, rec.Header().Get("Location"))
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/guest" {
+			t.Fatalf("anonymous post = %d loc=%q, want 303 /guest", rec.Code, rec.Header().Get("Location"))
+		}
+	})
+
+	t.Run("same-origin post sends and redirects", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := guestAuthedRequest("POST", "/guest/messages", validTestToken, url.Values{"body": {"hello there"}})
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/guest" {
+			t.Fatalf("post = %d loc=%q, want 303 to the chat", rec.Code, rec.Header().Get("Location"))
 		}
 	})
 
 	t.Run("null origin with same-origin fetch metadata is accepted", func(t *testing.T) {
 		h := newPropsHarness(t)
-		req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=quirky+browser"))
-		req.Host = "example.com"
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req := guestAuthedRequest("POST", "/guest/messages", validTestToken, url.Values{"body": {"quirky browser"}})
 		req.Header.Set("Origin", "null")
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
 		rec := httptest.NewRecorder()
@@ -1554,20 +1716,14 @@ func TestGuestChat(t *testing.T) {
 
 	t.Run("empty and rate limited posts are kind", func(t *testing.T) {
 		h := newPropsHarness(t)
-		req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=+++"))
-		req.Host = "example.com"
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", "http://example.com")
+		req := guestAuthedRequest("POST", "/guest/messages", validTestToken, url.Values{"body": {"   "}})
 		rec := httptest.NewRecorder()
 		h.handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Write a message first.") {
 			t.Fatalf("empty post = %d, want a friendly 400", rec.Code)
 		}
 		h.testchat.postErr = workflow.ErrRateLimited
-		req = httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=again"))
-		req.Host = "example.com"
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Origin", "http://example.com")
+		req = guestAuthedRequest("POST", "/guest/messages", validTestToken, url.Values{"body": {"again"}})
 		rec = httptest.NewRecorder()
 		h.handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
@@ -1578,22 +1734,17 @@ func TestGuestChat(t *testing.T) {
 		}
 	})
 
-	t.Run("token never reaches logs", func(t *testing.T) {
+	t.Run("backend errors never leak the code into logs", func(t *testing.T) {
 		h := newPropsHarness(t)
 		h.testchat.listErr = errBoom
-		req := httptest.NewRequest("GET", "/t/"+secretLogToken, nil)
-		req.Host = "example.com"
+		req := guestAuthedRequest("GET", "/guest", validTestToken, nil)
 		rec := httptest.NewRecorder()
 		h.handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("error page = %d, want 500", rec.Code)
 		}
-		logged := h.log.String()
-		if strings.Contains(logged, secretLogToken) {
-			t.Fatalf("log leaked the token: %s", logged)
-		}
-		if !strings.Contains(logged, "/t/[redacted]") {
-			t.Fatalf("log must carry the redacted path: %s", logged)
+		if strings.Contains(h.log.String(), validTestToken) {
+			t.Fatalf("log leaked the access code: %s", h.log.String())
 		}
 	})
 }
@@ -1615,6 +1766,28 @@ func assertGuestHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
+func TestInboxChannelBadges(t *testing.T) {
+	owner := ownerPrincipal()
+	h := newPropsHarness(t)
+
+	t.Run("list shows the channel", func(t *testing.T) {
+		rec := serveRequest(h, authedRequest(t, "GET", "/inbox", owner, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Airbnb") {
+			t.Fatalf("inbox list = %d, want the Airbnb badge", rec.Code)
+		}
+	})
+
+	t.Run("thread header and details show the channel", func(t *testing.T) {
+		rec := serveRequest(h, authedRequest(t, "GET", "/inbox/"+testConvID.String(), owner, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("thread = %d", rec.Code)
+		}
+		if got := strings.Count(rec.Body.String(), "Airbnb"); got < 2 {
+			t.Fatalf("thread shows Airbnb %d times, want header plus details", got)
+		}
+	})
+}
+
 func TestActionItemsPropertyTimezone(t *testing.T) {
 	h := newPropsHarness(t)
 	rec := serveRequest(h, authedRequest(t, "GET", "/action-items", ownerPrincipal(), nil))
@@ -1627,5 +1800,20 @@ func TestActionItemsPropertyTimezone(t *testing.T) {
 	}
 	if strings.Contains(body, "Jun 15, 12:00 UTC") {
 		t.Fatalf("item time must not render as bare UTC")
+	}
+}
+
+func TestDashboardActionChannelBadges(t *testing.T) {
+	h := newPropsHarness(t)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "example.com"
+	req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "owner-session"})
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dashboard = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Vrbo") {
+		t.Fatalf("dashboard open action items must show the channel badge")
 	}
 }
