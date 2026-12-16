@@ -29,6 +29,11 @@ func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
+	// Leave headroom for job handlers that hold a job tx and open nested txns.
+	const minPoolMaxConns = 10
+	if cfg.MaxConns < minPoolMaxConns {
+		cfg.MaxConns = minPoolMaxConns
+	}
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		_, err := conn.Exec(ctx, "SET ROLE "+AppRole)
 		return err

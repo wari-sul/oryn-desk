@@ -3,7 +3,9 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"hash/fnv"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -166,6 +168,26 @@ func (e *ToolExecutor) createActionItem(ctx context.Context, call ToolCall) (str
 	}
 	var id uuid.UUID
 	err := store.WithTenantTx(ctx, e.pool, e.req.TenantID, func(tx pgx.Tx) error {
+		if err := acquireToolLock(ctx, tx, "action_item", e.req.TenantID.String(), e.req.ConversationID.String(),
+			args.Kind, args.Title, args.Details, args.Priority); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT id FROM action_items
+			WHERE tenant_id = $1
+			  AND conversation_id IS NOT DISTINCT FROM $2
+			  AND reservation_id IS NOT DISTINCT FROM $3
+			  AND property_id IS NOT DISTINCT FROM $4
+			  AND kind = $5 AND title = $6 AND details = $7 AND priority = $8
+			  AND status = 'open'
+			ORDER BY created_at ASC, id ASC LIMIT 1`,
+			e.req.TenantID, nullableUUID(e.req.ConversationID), nullableUUIDPtr(e.req.Context.ReservationID),
+			nullableUUID(e.req.Context.PropertyID), args.Kind, args.Title, args.Details, args.Priority).Scan(&id)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		return tx.QueryRow(ctx, `INSERT INTO action_items
 			(tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'open') RETURNING id`,
@@ -211,15 +233,42 @@ func (e *ToolExecutor) escalate(ctx context.Context, call ToolCall) (string, err
 	}
 	title := "Escalated: " + category
 	err := store.WithTenantTx(ctx, e.pool, e.req.TenantID, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO action_items
-			(tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
-			VALUES ($1, $2, $3, $4, 'escalation', $5, $6, 'urgent', 'escalated')`,
-			e.req.TenantID, nullableUUID(e.req.ConversationID), nullableUUIDPtr(e.req.Context.ReservationID),
-			nullableUUID(e.req.Context.PropertyID), title, reason); err != nil {
+		if err := acquireToolLock(ctx, tx, "escalate", e.req.TenantID.String(), e.req.ConversationID.String(), nullableUUIDString(e.req.Context.PropertyID)); err != nil {
+			return err
+		}
+		var existing uuid.UUID
+		var err error
+		if e.req.ConversationID != uuid.Nil {
+			err = tx.QueryRow(ctx, `SELECT id FROM action_items
+				WHERE tenant_id = $1 AND conversation_id = $2
+				  AND kind IN ('escalated', 'escalation', 'escalate')
+				  AND status IN ('open', 'escalated')
+				ORDER BY created_at ASC, id ASC LIMIT 1`, e.req.TenantID, e.req.ConversationID).Scan(&existing)
+		} else {
+			err = tx.QueryRow(ctx, `SELECT id FROM action_items
+				WHERE tenant_id = $1 AND conversation_id IS NULL
+				  AND property_id IS NOT DISTINCT FROM $2
+				  AND kind IN ('escalated', 'escalation', 'escalate')
+				  AND status IN ('open', 'escalated')
+				ORDER BY created_at ASC, id ASC LIMIT 1`,
+				e.req.TenantID, nullableUUID(e.req.Context.PropertyID)).Scan(&existing)
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, pgx.ErrNoRows):
+			if _, err := tx.Exec(ctx, `INSERT INTO action_items
+				(tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
+				VALUES ($1, $2, $3, $4, 'escalation', $5, $6, 'urgent', 'escalated')`,
+				e.req.TenantID, nullableUUID(e.req.ConversationID), nullableUUIDPtr(e.req.Context.ReservationID),
+				nullableUUID(e.req.Context.PropertyID), title, reason); err != nil {
+				return err
+			}
+		default:
 			return err
 		}
 		if e.req.ConversationID != uuid.Nil {
-			if _, err := tx.Exec(ctx, `UPDATE conversations SET status = 'escalated' WHERE id = $1`, e.req.ConversationID); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE conversations SET status = 'escalated'
+				WHERE tenant_id = $1 AND id = $2`, e.req.TenantID, e.req.ConversationID); err != nil {
 				return err
 			}
 		}
@@ -232,11 +281,28 @@ func (e *ToolExecutor) escalate(ctx context.Context, call ToolCall) (string, err
 	return mustJSONString(map[string]any{"ok": true, "escalated": true, "category": category}), nil
 }
 
+func acquireToolLock(ctx context.Context, tx pgx.Tx, parts ...string) error {
+	h := fnv.New64a()
+	for _, part := range parts {
+		_, _ = h.Write([]byte(part))
+		_, _ = h.Write([]byte{0})
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(h.Sum64()))
+	return err
+}
+
 func nullableUUID(u uuid.UUID) any {
 	if u == uuid.Nil {
 		return nil
 	}
 	return u
+}
+
+func nullableUUIDString(u uuid.UUID) string {
+	if u == uuid.Nil {
+		return ""
+	}
+	return u.String()
 }
 
 func nullableUUIDPtr(u *uuid.UUID) any {
