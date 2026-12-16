@@ -45,8 +45,8 @@ type Server struct {
 	props    properties.Service
 	sections knowledge.SectionService
 	testchat workflow.TestChatService
-	tmpl      map[string]*template.Template
-	handler   http.Handler
+	tmpl     map[string]*template.Template
+	handler  http.Handler
 
 	loginLimiter *loginLimiter
 	loginSem     chan struct{}

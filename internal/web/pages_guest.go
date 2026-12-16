@@ -85,10 +85,10 @@ type guestData struct {
 }
 
 type guestMessage struct {
-	ID   string
-	From string
-	Body string
-	At   string
+	ID   string `json:"id"`
+	From string `json:"from"`
+	Body string `json:"body"`
+	At   string `json:"at"`
 }
 
 func guestDataFromThread(token string, thread workflow.TestThread) guestData {
@@ -176,7 +176,9 @@ func (s *Server) guestFeed(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, workflow.ErrTestLinkNotFound) {
 			guestHeaders(w)
-			http.Error(w, "not found", http.StatusNotFound)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"link unavailable"}` + "\n"))
 			return
 		}
 		s.writeInternalError(w, r, "web: load guest feed", err)
@@ -228,21 +230,28 @@ func (s *Server) guestPost(w http.ResponseWriter, r *http.Request) {
 	}
 	body := strings.TrimSpace(r.FormValue("body"))
 	if body == "" {
-		s.renderGuestError(w, r, token, "Write a message first.")
+		s.renderGuestError(w, r, token, http.StatusBadRequest, "Write a message first.")
 		return
 	}
-	lang := validLanguage(r.FormValue("language"))
+	// Only known languages are forwarded; anything else stays empty so
+	// the service falls back to the test booking guest's language.
+	lang := strings.ToLower(strings.TrimSpace(r.FormValue("language")))
+	switch lang {
+	case "en", "es", "fr":
+	default:
+		lang = ""
+	}
 	if _, err := s.testchat.PostGuestMessage(r.Context(), token, body, lang); err != nil {
 		switch {
 		case errors.Is(err, workflow.ErrTestLinkNotFound):
 			s.renderGuestUnknown(w, r)
 			return
 		case errors.Is(err, workflow.ErrValidation):
-			s.renderGuestError(w, r, token, "That message could not be sent. Keep it shorter and try again.")
+			s.renderGuestError(w, r, token, http.StatusBadRequest, "That message could not be sent. Keep it shorter and try again.")
 			return
 		case errors.Is(err, workflow.ErrRateLimited):
 			w.Header().Set("Retry-After", "60")
-			s.renderGuestError(w, r, token, "You are sending messages too quickly. Wait a little and try again.")
+			s.renderGuestError(w, r, token, http.StatusTooManyRequests, "You are sending messages too quickly. Wait a little and try again.")
 			return
 		default:
 			s.writeInternalError(w, r, "web: post guest message", err)
@@ -254,7 +263,7 @@ func (s *Server) guestPost(w http.ResponseWriter, r *http.Request) {
 }
 
 // renderGuestError reloads the thread with a friendly inline error.
-func (s *Server) renderGuestError(w http.ResponseWriter, r *http.Request, token, msg string) {
+func (s *Server) renderGuestError(w http.ResponseWriter, r *http.Request, token string, status int, msg string) {
 	thread, err := s.testchat.ListTestThread(r.Context(), token)
 	if err != nil {
 		if errors.Is(err, workflow.ErrTestLinkNotFound) {
@@ -266,6 +275,6 @@ func (s *Server) renderGuestError(w http.ResponseWriter, r *http.Request, token,
 	}
 	data := guestDataFromThread(token, thread)
 	data.Error = msg
-	w.WriteHeader(http.StatusBadRequest)
+	w.WriteHeader(status)
 	s.renderGuest(w, r, "guest_chat.html", data)
 }

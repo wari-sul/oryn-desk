@@ -40,10 +40,10 @@
       <div class="card-header"><h3 class="card-title mb-0">Urgent action items</h3></div>
       <div class="list-group list-group-flush attention-list">
         {{range .DashboardUrgent}}
-        <a class="list-group-item list-group-item-action" href="/action-items?filter=all">
+        <a class="list-group-item list-group-item-action" href="{{if .ConversationID}}/inbox/{{.ConversationID}}{{else}}/action-items?filter=all#item-{{.ID}}{{end}}">
           <div class="d-flex justify-content-between gap-2 align-items-baseline">
             <strong class="text-truncate">{{.Title}}</strong>
-            <span class="badge bg-danger-lt flex-shrink-0">{{humanize .Priority}}</span>
+            <span class="badge {{priorityBadgeClass .Priority}} flex-shrink-0">{{humanize .Priority}}</span>
           </div>
           <div class="text-secondary small text-truncate">{{if .PropertyName}}{{.PropertyName}}{{else}}Unassigned{{end}} · {{humanize .Status}}</div>
         </a>
@@ -58,10 +58,10 @@
       <div class="card-header"><h3 class="card-title mb-0">Open action items</h3><span class="ms-auto"></span><a class="btn btn-sm btn-ghost" href="/action-items">View all</a></div>
       <div class="list-group list-group-flush attention-list">
         {{range .DashboardOpen}}
-        <a class="list-group-item list-group-item-action" href="/action-items?filter=all">
+        <a class="list-group-item list-group-item-action" href="{{if .ConversationID}}/inbox/{{.ConversationID}}{{else}}/action-items?filter=all#item-{{.ID}}{{end}}">
           <div class="d-flex justify-content-between gap-2 align-items-baseline">
             <strong class="text-truncate">{{.Title}}</strong>
-            <span class="badge bg-secondary-lt flex-shrink-0">{{humanize .Status}}</span>
+            <span class="badge {{statusBadgeClass .Status}} flex-shrink-0">{{humanize .Status}}</span>
           </div>
           <div class="text-secondary small text-truncate">{{humanize .Kind}}{{if .PropertyName}} · {{.PropertyName}}{{end}}</div>
         </a>

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
 
 // format.go holds display helpers. Times render in the property time zone
@@ -13,12 +15,44 @@ import (
 
 func templateFuncMap() template.FuncMap {
 	return template.FuncMap{
-		"relTime":    relTime,
-		"fmtTime":    fmtTimeAny,
-		"fmtTimeT":   fmtTime,
-		"humanize":   humanizeLabel,
-		"actorName":  actorDisplay,
-		"addonClass": addonClass,
+		"relTime":            relTime,
+		"fmtTime":            fmtTimeAny,
+		"fmtTimeT":           fmtTime,
+		"humanize":           humanizeLabel,
+		"actorName":          actorDisplay,
+		"addonClass":         addonClass,
+		"statusBadgeClass":   statusBadgeClass,
+		"priorityBadgeClass": priorityBadgeClass,
+		"actionTime":         actionTime,
+	}
+}
+
+// statusBadgeClass maps any status token to one Tabler light badge.
+// Badges use the light style everywhere; no solid status badges.
+func statusBadgeClass(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "done", "sent", "approved", "connected", "active", "pass":
+		return "bg-success-lt"
+	case "escalated", "rejected", "failed", "error", "blocked", "fail", "revoked":
+		return "bg-danger-lt"
+	case "open":
+		return "bg-info-lt"
+	case "pending", "draft", "syncing", "queued", "needs_reply":
+		return "bg-warning-lt"
+	default:
+		return "bg-secondary-lt"
+	}
+}
+
+// priorityBadgeClass maps a priority token to one Tabler light badge.
+func priorityBadgeClass(priority string) string {
+	switch strings.ToLower(strings.TrimSpace(priority)) {
+	case "urgent", "high":
+		return "bg-danger-lt"
+	case "medium":
+		return "bg-warning-lt"
+	default:
+		return "bg-secondary-lt"
 	}
 }
 
@@ -178,4 +212,21 @@ func actorDisplay(id any, names map[string]string) string {
 
 func addonClass(s string) string {
 	return "bg-secondary-lt"
+}
+
+// actionTime renders an action item's creation time in its property time
+// zone (#30). Unknown zones fall back to UTC; the zone abbreviation is
+// appended so a UTC time is always labeled.
+func actionTime(item workflow.ActionItemView, zones map[string]string) string {
+	zone := "UTC"
+	if zones != nil {
+		if z, ok := zones[item.ID.String()]; ok && strings.TrimSpace(z) != "" {
+			zone = z
+		}
+	}
+	out := fmtTime(item.CreatedAt, zone)
+	if zone == "UTC" || strings.TrimSpace(zone) == "" {
+		return out + " UTC"
+	}
+	return out
 }

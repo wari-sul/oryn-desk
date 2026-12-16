@@ -52,6 +52,11 @@ func (s *Server) enrichInboxDetail(r *http.Request, p *Principal, data *dashboar
 			data.FailedMessages = append(data.FailedMessages, m)
 		}
 	}
+	if s.usingTestChat() {
+		if links, err := s.testchat.ListTestLinks(r.Context(), p.TenantID, data.Detail.Conversation.ID); err == nil {
+			data.TestLinks = links
+		}
+	}
 	if names, err := s.memberNameMap(r, p); err == nil {
 		data.ActorNames = names
 	}

@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -188,6 +189,29 @@ func (s *Server) renderPropertiesWithError(w http.ResponseWriter, r *http.Reques
 	s.renderDashboard(w, r, "properties.html", data)
 }
 
+// validateAccessInput checks door mode, clock times, and the window hours
+// the access form submits. Both the stub and SQL write paths use it.
+func validateAccessInput(r *http.Request) error {
+	if mode := strings.ToLower(strings.TrimSpace(r.FormValue("door_code_mode"))); mode != "" &&
+		mode != "fixed" && mode != "phone_last4" && mode != "none" {
+		return fmt.Errorf("door_code_mode must be fixed, phone_last4, or none")
+	}
+	for _, f := range []struct{ name, value string }{
+		{"check_in_time", strings.TrimSpace(r.FormValue("check_in_time"))},
+		{"check_out_time", strings.TrimSpace(r.FormValue("check_out_time"))},
+	} {
+		if f.value != "" && !validClockTime(f.value) {
+			return fmt.Errorf("%s must be HH:MM", f.name)
+		}
+	}
+	if v := strings.TrimSpace(r.FormValue("pre_checkin_window_hours")); v != "" {
+		if _, err := parseWindowHours(v); err != nil {
+			return fmt.Errorf("pre_checkin_window_hours must be an integer between 0 and 720")
+		}
+	}
+	return nil
+}
+
 // propsValidationMessage keeps service errors readable for the form.
 func propsValidationMessage(err error) string {
 	msg := strings.TrimSpace(err.Error())
@@ -293,6 +317,11 @@ func (s *Server) propertyAccessUpdateUI(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
+	// Validate before the database branch so stub and SQL paths agree.
+	if err := validateAccessInput(r); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	prop, err := s.getPropertyView(r.Context(), p.TenantID, id)
 	if err != nil {
 		s.writePropsError(w, r, "web: load property", err)
@@ -304,9 +333,27 @@ func (s *Server) propertyAccessUpdateUI(w http.ResponseWriter, r *http.Request) 
 	}
 	if s.pool == nil || !s.usingPropsService() {
 		// Without a database there is nothing to persist; keep the audit
-		// trail when an audit service is wired.
+		// trail when an audit service is wired. Metadata names fields only.
+		changed := []string{}
+		for _, f := range []struct{ name, value string }{
+			{"wifi_name", r.FormValue("wifi_name")},
+			{"wifi_password", r.FormValue("wifi_password")},
+			{"door_code", r.FormValue("door_code")},
+			{"access_instructions", r.FormValue("access_instructions")},
+			{"check_in_time", strings.TrimSpace(r.FormValue("check_in_time"))},
+			{"check_out_time", strings.TrimSpace(r.FormValue("check_out_time"))},
+			{"door_code_mode", strings.ToLower(strings.TrimSpace(r.FormValue("door_code_mode")))},
+		} {
+			if strings.TrimSpace(f.value) != "" {
+				changed = append(changed, f.name)
+			}
+		}
+		if v := strings.TrimSpace(r.FormValue("pre_checkin_window_hours")); v != "" {
+			changed = append(changed, "pre_checkin_window_hours")
+		}
+		metadata, _ := json.Marshal(map[string]any{"changed_fields": changed})
 		if s.audit != nil {
-			_ = s.audit.Record(r.Context(), p.TenantID, &p.UserID, "property.access.update", id.String(), nil)
+			_ = s.audit.Record(r.Context(), p.TenantID, &p.UserID, "property.access.update", id.String(), metadata)
 		}
 		s.postSuccess(w, r, propertySavedURL(id, "access"), "", dashboardData{Title: "Properties", Principal: p})
 		return
@@ -885,5 +932,3 @@ func mentionsCheckout(fields map[string]string, sections []knowledge.Section) bo
 	hay := checklistHaystack(fields, sections)
 	return strings.Contains(hay, "check-out") || strings.Contains(hay, "checkout") || strings.Contains(hay, "check out")
 }
-
-var _ = multipart.ErrMessageTooLarge

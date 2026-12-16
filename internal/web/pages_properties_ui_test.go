@@ -1,0 +1,1250 @@
+package web_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/wari-sul/oryn-desk/internal/config"
+	"github.com/wari-sul/oryn-desk/internal/knowledge"
+	"github.com/wari-sul/oryn-desk/internal/properties"
+	"github.com/wari-sul/oryn-desk/internal/store"
+	"github.com/wari-sul/oryn-desk/internal/web"
+	"github.com/wari-sul/oryn-desk/internal/workflow"
+)
+
+var errBoom = errors.New("boom: test failure")
+
+// Mocks for the properties UI lane. The mock services only resolve
+// testTenantID: any other tenant gets ErrNotFound, mirroring RLS isolation.
+
+var otherTenantID = uuid.MustParse("99999999-9999-4999-8999-999999999999")
+
+type mockProps struct {
+	mu       sync.Mutex
+	props    map[uuid.UUID]store.Property
+	created  []properties.CreateInput
+	replies  int
+	basics   int
+	archived []uuid.UUID
+}
+
+func newMockProps() *mockProps {
+	m := &mockProps{props: map[uuid.UUID]store.Property{}}
+	m.props[testPropID] = store.Property{
+		ID: testPropID, TenantID: testTenantID, Name: "Harbor View Apartment",
+		Address: "12 Harbor Lane", Timezone: "America/New_York",
+		CheckInTime: "15:00", CheckOutTime: "11:00", PreCheckinWindowHours: 24,
+		DoorCodeMode: "fixed", AIRepliesEnabled: true, HostTone: "warm_professional",
+		WifiName: "HarborWifi", WifiPassword: "secret-pass", DoorCode: "4242",
+		AccessInstructions: "Side gate, code on the keypad.",
+	}
+	return m
+}
+
+func (m *mockProps) checkTenant(tenantID uuid.UUID) error {
+	if tenantID != testTenantID {
+		return properties.ErrNotFound
+	}
+	return nil
+}
+
+func (m *mockProps) CreateProperty(_ context.Context, tenantID, _ uuid.UUID, in properties.CreateInput) (store.Property, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return store.Property{}, err
+	}
+	if strings.TrimSpace(in.Name) == "" {
+		return store.Property{}, properties.ErrValidation
+	}
+	p := store.Property{
+		ID: uuid.New(), TenantID: tenantID, Name: strings.TrimSpace(in.Name),
+		Address: in.Address, Timezone: in.Timezone,
+		CheckInTime: in.CheckInTime, CheckOutTime: in.CheckOutTime,
+		PreCheckinWindowHours: int32(in.PreCheckinWindowHours),
+		DoorCodeMode:          "fixed", AIRepliesEnabled: true,
+	}
+	m.props[p.ID] = p
+	m.created = append(m.created, in)
+	return p, nil
+}
+
+func (m *mockProps) GetProperty(_ context.Context, tenantID, id uuid.UUID) (store.Property, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return store.Property{}, err
+	}
+	p, ok := m.props[id]
+	if !ok {
+		return store.Property{}, properties.ErrNotFound
+	}
+	return p, nil
+}
+
+func (m *mockProps) ListProperties(_ context.Context, tenantID uuid.UUID) ([]store.Property, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return nil, err
+	}
+	out := make([]store.Property, 0, len(m.props))
+	for _, p := range m.props {
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (m *mockProps) UpdateBasics(_ context.Context, tenantID, id, _ uuid.UUID, in properties.UpdateBasicsInput) (store.Property, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return store.Property{}, err
+	}
+	p, ok := m.props[id]
+	if !ok {
+		return store.Property{}, properties.ErrNotFound
+	}
+	if in.Name != nil {
+		p.Name = *in.Name
+	}
+	if in.Address != nil {
+		p.Address = *in.Address
+	}
+	if in.Timezone != nil {
+		p.Timezone = *in.Timezone
+	}
+	if in.CheckInTime != nil {
+		p.CheckInTime = *in.CheckInTime
+	}
+	if in.CheckOutTime != nil {
+		p.CheckOutTime = *in.CheckOutTime
+	}
+	if in.PreCheckinWindowHours != nil {
+		p.PreCheckinWindowHours = int32(*in.PreCheckinWindowHours)
+	}
+	m.props[id] = p
+	m.basics++
+	return p, nil
+}
+
+func (m *mockProps) UpdateReplySettings(_ context.Context, tenantID, id, _ uuid.UUID, in properties.ReplySettingsInput) (store.Property, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return store.Property{}, err
+	}
+	p, ok := m.props[id]
+	if !ok {
+		return store.Property{}, properties.ErrNotFound
+	}
+	if in.AIRepliesEnabled != nil {
+		p.AIRepliesEnabled = *in.AIRepliesEnabled
+	}
+	if in.HostTone != nil {
+		p.HostTone = *in.HostTone
+	}
+	if in.ReplyInstructions != nil {
+		p.ReplyInstructions = *in.ReplyInstructions
+	}
+	if in.DoorCodeMode != nil {
+		p.DoorCodeMode = *in.DoorCodeMode
+	}
+	m.props[id] = p
+	m.replies++
+	return p, nil
+}
+
+func (m *mockProps) ArchiveProperty(_ context.Context, tenantID, id, _ uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return err
+	}
+	if _, ok := m.props[id]; !ok {
+		return properties.ErrNotFound
+	}
+	m.archived = append(m.archived, id)
+	return nil
+}
+
+type mockSections struct {
+	mu   sync.Mutex
+	secs map[uuid.UUID][]knowledge.Section
+}
+
+func newMockSections() *mockSections {
+	return &mockSections{secs: map[uuid.UUID][]knowledge.Section{}}
+}
+
+func (m *mockSections) checkTenant(tenantID uuid.UUID) error {
+	if tenantID != testTenantID {
+		return knowledge.ErrNotFound
+	}
+	return nil
+}
+
+func (m *mockSections) ListSections(_ context.Context, tenantID, propertyID uuid.UUID) ([]knowledge.Section, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return nil, err
+	}
+	return append([]knowledge.Section{}, m.secs[propertyID]...), nil
+}
+
+func (m *mockSections) CreateSection(_ context.Context, tenantID, propertyID, _ uuid.UUID, in knowledge.CreateSectionInput) (knowledge.Section, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return knowledge.Section{}, err
+	}
+	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Body) == "" {
+		return knowledge.Section{}, knowledge.ErrValidation
+	}
+	vis := in.Visibility
+	if vis == "" {
+		vis = knowledge.VisibilityGuest
+	}
+	sec := knowledge.Section{
+		ID: uuid.New(), PropertyID: propertyID,
+		Title: strings.TrimSpace(in.Title), Body: strings.TrimSpace(in.Body),
+		Visibility: vis, Position: len(m.secs[propertyID]) + 1,
+	}
+	m.secs[propertyID] = append(m.secs[propertyID], sec)
+	return sec, nil
+}
+
+func (m *mockSections) UpdateSection(_ context.Context, tenantID, propertyID, sectionID, _ uuid.UUID, in knowledge.UpdateSectionInput) (knowledge.Section, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return knowledge.Section{}, err
+	}
+	for i, sec := range m.secs[propertyID] {
+		if sec.ID != sectionID {
+			continue
+		}
+		if in.Title != nil {
+			if strings.TrimSpace(*in.Title) == "" {
+				return knowledge.Section{}, knowledge.ErrValidation
+			}
+			sec.Title = strings.TrimSpace(*in.Title)
+		}
+		if in.Body != nil {
+			sec.Body = strings.TrimSpace(*in.Body)
+		}
+		if in.Visibility != nil {
+			sec.Visibility = *in.Visibility
+		}
+		m.secs[propertyID][i] = sec
+		return sec, nil
+	}
+	return knowledge.Section{}, knowledge.ErrNotFound
+}
+
+func (m *mockSections) DeleteSection(_ context.Context, tenantID, propertyID, sectionID, _ uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return err
+	}
+	kept := m.secs[propertyID][:0]
+	found := false
+	for _, sec := range m.secs[propertyID] {
+		if sec.ID == sectionID {
+			found = true
+			continue
+		}
+		kept = append(kept, sec)
+	}
+	if !found {
+		return knowledge.ErrNotFound
+	}
+	m.secs[propertyID] = kept
+	return nil
+}
+
+func (m *mockSections) ReorderSections(_ context.Context, tenantID, propertyID, _ uuid.UUID, orderedIDs []uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return err
+	}
+	if len(orderedIDs) != len(m.secs[propertyID]) {
+		return knowledge.ErrValidation
+	}
+	byID := map[uuid.UUID]knowledge.Section{}
+	for _, sec := range m.secs[propertyID] {
+		byID[sec.ID] = sec
+	}
+	out := make([]knowledge.Section, 0, len(orderedIDs))
+	for i, id := range orderedIDs {
+		sec, ok := byID[id]
+		if !ok {
+			return knowledge.ErrValidation
+		}
+		sec.Position = i + 1
+		out = append(out, sec)
+	}
+	m.secs[propertyID] = out
+	return nil
+}
+
+func (m *mockSections) SaveImportedSections(_ context.Context, tenantID, propertyID, _ uuid.UUID, chosen []knowledge.ParsedSection) ([]knowledge.Section, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.checkTenant(tenantID); err != nil {
+		return nil, err
+	}
+	if len(chosen) == 0 {
+		return nil, knowledge.ErrValidation
+	}
+	created := make([]knowledge.Section, 0, len(chosen))
+	for _, c := range chosen {
+		sec := knowledge.Section{
+			ID: uuid.New(), PropertyID: propertyID, Title: c.Title, Body: c.Body,
+			Visibility: knowledge.VisibilityHost, Position: len(m.secs[propertyID]) + 1,
+		}
+		m.secs[propertyID] = append(m.secs[propertyID], sec)
+		created = append(created, sec)
+	}
+	return created, nil
+}
+
+const (
+	validTestToken   = "test-token-abc123"
+	otherTestToken   = "other-token-xyz789"
+	secretLogToken   = "secret-log-token-456"
+	archivedTestLink = "archived-link-token"
+)
+
+type mockTestChat struct {
+	mu      sync.Mutex
+	thread  workflow.TestThread
+	links   map[uuid.UUID][]workflow.TestLinkView
+	created []workflow.CreateTestBookingInput
+	revoked []uuid.UUID
+	listErr error
+	postErr error
+}
+
+func testThreadMessage(direction, author, body, status string) workflow.TestThreadMessage {
+	return workflow.TestThreadMessage{
+		ID: testMsgID, Direction: direction, Author: author,
+		Body: body, Language: "en", Status: status, CreatedAt: time.Now(),
+	}
+}
+
+func newMockTestChat() *mockTestChat {
+	checkIn := time.Date(2026, 6, 20, 15, 0, 0, 0, time.UTC)
+	checkOut := time.Date(2026, 6, 22, 11, 0, 0, 0, time.UTC)
+	m := &mockTestChat{links: map[uuid.UUID][]workflow.TestLinkView{}}
+	m.thread = workflow.TestThread{
+		ConversationID: testConvID, PropertyName: "Harbor View Apartment",
+		ReservationStatus: "confirmed", CheckIn: &checkIn, CheckOut: &checkOut,
+		Messages: []workflow.TestThreadMessage{
+			testThreadMessage("inbound", "guest", "What time is check-in?", "received"),
+			{ID: uuid.MustParse("88888888-8888-4888-8888-888888888888"), Direction: "outbound", Author: "host", Body: "Check-in is at 15:00.", Language: "en", Status: "sent", CreatedAt: time.Now()},
+		},
+	}
+	m.links[testConvID] = []workflow.TestLinkView{{
+		ID: uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"), ConversationID: testConvID,
+		ReservationID: testPropID, ExpiresAt: time.Now().Add(7 * 24 * time.Hour), CreatedAt: time.Now(),
+	}}
+	return m
+}
+
+func (m *mockTestChat) CreateTestBooking(_ context.Context, tenantID, _ uuid.UUID, in workflow.CreateTestBookingInput) (workflow.CreatedTestBooking, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tenantID != testTenantID {
+		return workflow.CreatedTestBooking{}, workflow.ErrNotFound
+	}
+	if strings.TrimSpace(in.GuestName) == "" {
+		return workflow.CreatedTestBooking{}, workflow.ErrValidation
+	}
+	if in.Status != "inquiry" && in.Status != "confirmed" {
+		return workflow.CreatedTestBooking{}, workflow.ErrValidation
+	}
+	m.created = append(m.created, in)
+	return workflow.CreatedTestBooking{
+		LinkID: uuid.New(), ConversationID: testConvID, Token: validTestToken,
+		ExpiresAt: time.Now().Add(7 * 24 * time.Hour), Status: in.Status,
+	}, nil
+}
+
+func (m *mockTestChat) PostGuestMessage(_ context.Context, token, body, _ string) (uuid.UUID, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if token != validTestToken {
+		return uuid.Nil, workflow.ErrTestLinkNotFound
+	}
+	if strings.TrimSpace(body) == "" {
+		return uuid.Nil, workflow.ErrValidation
+	}
+	if m.postErr != nil {
+		return uuid.Nil, m.postErr
+	}
+	return testMsgID, nil
+}
+
+func (m *mockTestChat) ListTestThread(_ context.Context, token string) (workflow.TestThread, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.listErr != nil && token == secretLogToken {
+		return workflow.TestThread{}, m.listErr
+	}
+	if token != validTestToken {
+		return workflow.TestThread{}, workflow.ErrTestLinkNotFound
+	}
+	return m.thread, nil
+}
+
+func (m *mockTestChat) RevokeTestLink(_ context.Context, tenantID, linkID, _ uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tenantID != testTenantID {
+		return workflow.ErrNotFound
+	}
+	for _, links := range m.links {
+		for _, l := range links {
+			if l.ID == linkID {
+				m.revoked = append(m.revoked, linkID)
+				return nil
+			}
+		}
+	}
+	return workflow.ErrNotFound
+}
+
+func (m *mockTestChat) ListTestLinks(_ context.Context, tenantID, conversationID uuid.UUID) ([]workflow.TestLinkView, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if tenantID != testTenantID {
+		return nil, workflow.ErrNotFound
+	}
+	return append([]workflow.TestLinkView{}, m.links[conversationID]...), nil
+}
+
+type mockFixedActions struct {
+	mu      sync.Mutex
+	items   []workflow.ActionItemView
+	resolve int
+	reopen  int
+}
+
+func newMockFixedActions() *mockFixedActions {
+	at := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+	return &mockFixedActions{items: []workflow.ActionItemView{{
+		ID: testActionID, PropertyID: &[]uuid.UUID{testPropID}[0], PropertyName: "Harbor View Apartment",
+		Kind: "damage", Title: "Check bathroom damage", Priority: "high", Status: "open", CreatedAt: at,
+	}}}
+}
+
+func (m *mockFixedActions) ListActionItems(context.Context, uuid.UUID, bool) ([]workflow.ActionItemView, error) {
+	return append([]workflow.ActionItemView{}, m.items...), nil
+}
+func (m *mockFixedActions) CreateActionItem(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID, *uuid.UUID, string, string, string, string) (uuid.UUID, error) {
+	return testActionID, nil
+}
+func (m *mockFixedActions) ResolveActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resolve++
+	return nil
+}
+func (m *mockFixedActions) ReopenActionItem(context.Context, uuid.UUID, uuid.UUID, uuid.UUID) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reopen++
+	return nil
+}
+
+type mockSessionAuth struct {
+	owner *web.Principal
+	agent *web.Principal
+}
+
+func newMockSessionAuth() *mockSessionAuth {
+	agent := ownerPrincipal()
+	agent.Role = "agent"
+	agent.Email = "agent@example.com"
+	return &mockSessionAuth{owner: ownerPrincipal(), agent: agent}
+}
+
+func (m *mockSessionAuth) Login(context.Context, string, string) (*web.Principal, string, error) {
+	return m.owner, "owner-session", nil
+}
+
+func (m *mockSessionAuth) PrincipalForToken(_ context.Context, token string) (*web.Principal, error) {
+	if token == "agent-session" {
+		return m.agent, nil
+	}
+	return m.owner, nil
+}
+
+func (m *mockSessionAuth) Logout(context.Context, string) error { return nil }
+
+func (m *mockSessionAuth) ListMemberships(context.Context, uuid.UUID) ([]web.MembershipInfo, error) {
+	return []web.MembershipInfo{
+		{TenantID: testTenantID, TenantName: "Demo Homes", TenantSlug: "demo-homes", Role: "owner"},
+	}, nil
+}
+
+func (m *mockSessionAuth) SwitchTenant(context.Context, string, uuid.UUID) (*web.Principal, string, error) {
+	return m.owner, "owner-session", nil
+}
+
+type propsHarness struct {
+	handler   http.Handler
+	props     *mockProps
+	sections  *mockSections
+	testchat  *mockTestChat
+	knowledge *mockKnowledge
+	drafts    *mockDrafts
+	reply     *mockReply
+	actions   *mockFixedActions
+	log       *bytes.Buffer
+}
+
+func newPropsHarness(t *testing.T) *propsHarness {
+	t.Helper()
+	h := &propsHarness{
+		props: newMockProps(), sections: newMockSections(), testchat: newMockTestChat(),
+		knowledge: &mockKnowledge{}, drafts: &mockDrafts{}, reply: &mockReply{},
+		actions: newMockFixedActions(), log: &bytes.Buffer{},
+	}
+	srv, err := web.NewServer(web.Deps{
+		Config:    config.Config{MockPMSEnabled: true, PreCheckinDefaultHrs: 24},
+		Auth:      newMockSessionAuth(),
+		PMS:       mockRegistry{},
+		Knowledge: h.knowledge,
+		Sync:      &mockSync{},
+		AI:        &mockAI{},
+		Messaging: &mockMessaging{},
+		Drafts:    h.drafts,
+		Actions:   h.actions,
+		Autopilot: &mockAutopilot{},
+		Audit:     &mockAudit{},
+		Inbox:     &mockInbox{},
+		Reply:     h.reply,
+		Props:     h.props,
+		Sections:  h.sections,
+		TestChat:  h.testchat,
+		Logger:    slog.New(slog.NewJSONHandler(h.log, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.handler = srv.Handler()
+	return h
+}
+
+func authedRequest(t *testing.T, method, path string, p *web.Principal, form url.Values) *http.Request {
+	t.Helper()
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	req := httptest.NewRequest(method, path, body)
+	req.Host = "example.com"
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	if p != nil {
+		session := "owner-session"
+		if p.Role == "agent" {
+			session = "agent-session"
+		}
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: session})
+		if method != http.MethodGet && method != http.MethodHead {
+			req.Header.Set("Origin", "http://example.com")
+			req.Header.Set("X-CSRF-Token", p.CSRFToken)
+		}
+	}
+	return req
+}
+
+func serveRequest(h *propsHarness, req *http.Request) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestPropertiesCreate(t *testing.T) {
+	owner := ownerPrincipal()
+	agent := agentPrincipal()
+
+	t.Run("owner creates and opens detail", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{
+			"name": {"Seaside Studio"}, "address": {"1 Beach Rd"},
+			"timezone": {"America/New_York"}, "check_in_time": {"15:00"},
+			"check_out_time": {"11:00"}, "pre_checkin_window_hours": {"24"},
+		}
+		rec := serveRequest(h, authedRequest(t, "POST", "/properties", owner, form))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("create = %d body=%s", rec.Code, rec.Body.String())
+		}
+		loc := rec.Header().Get("Location")
+		if !strings.HasPrefix(loc, "/properties/") {
+			t.Fatalf("location = %q, want /properties/<id>", loc)
+		}
+		if len(h.props.created) != 1 || h.props.created[0].Name != "Seaside Studio" {
+			t.Fatalf("created = %+v", h.props.created)
+		}
+	})
+
+	t.Run("empty name is a readable 400", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", "/properties", owner, url.Values{"name": {"  "}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("empty name = %d, want 400", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "Add property") {
+			t.Fatalf("400 page must re-render the list with the create form")
+		}
+	})
+
+	t.Run("agent cannot create", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", "/properties", agent, url.Values{"name": {"X"}}))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent create = %d, want 403", rec.Code)
+		}
+	})
+
+	t.Run("missing csrf is rejected", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("POST", "/properties", strings.NewReader(url.Values{"name": {"X"}}.Encode()))
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "test-session"})
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("no csrf = %d, want 403", rec.Code)
+		}
+	})
+
+	t.Run("anonymous is redirected to login", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("GET", "/properties", nil)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("anon = %d, want 303", rec.Code)
+		}
+	})
+}
+
+func TestPropertyDetail(t *testing.T) {
+	owner := ownerPrincipal()
+	agent := agentPrincipal()
+	path := "/properties/" + testPropID.String()
+
+	t.Run("detail has every section", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "GET", path, owner, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("detail = %d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		}
+		body := rec.Body.String()
+		for _, want := range []string{
+			"Harbor View Apartment", `href="#basics"`, `href="#access"`, `href="#knowledge"`, `href="#reply"`, `href="#test"`,
+			"quiet_hours", "Import from PMS", "Still missing", "door_code_mode", "reply_instructions",
+			"test-links", "Archive property", "cannot be undone",
+			"released only to confirmed guests", "always go to a person",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("detail missing %q", want)
+			}
+		}
+	})
+
+	t.Run("agent sees no credentials", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "GET", path, agent, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("agent detail = %d", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, leak := range []string{"secret-pass", "4242", "Side gate"} {
+			if strings.Contains(body, leak) {
+				t.Fatalf("agent detail leaked %q", leak)
+			}
+		}
+	})
+
+	t.Run("unknown property is a clean 404", func(t *testing.T) {
+		h := newPropsHarness(t)
+		missing := "/properties/12121212-1212-4121-8121-121212121212"
+		rec := serveRequest(h, authedRequest(t, "GET", missing, owner, nil))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("missing = %d, want 404", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "Harbor View") {
+			t.Fatalf("404 leaked property content")
+		}
+	})
+}
+
+func TestBasicsReplyAccessArchive(t *testing.T) {
+	owner := ownerPrincipal()
+	agent := agentPrincipal()
+	base := "/properties/" + testPropID.String()
+
+	t.Run("basics save", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{
+			"name": {"Harbor View Apartment"}, "address": {"12 Harbor Lane"},
+			"timezone": {"America/New_York"}, "check_in_time": {"16:00"},
+			"check_out_time": {"10:00"}, "pre_checkin_window_hours": {"48"},
+		}
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/basics", owner, form))
+		if rec.Code != http.StatusSeeOther || h.props.basics != 1 {
+			t.Fatalf("basics = %d basics=%d", rec.Code, h.props.basics)
+		}
+		if loc := rec.Header().Get("Location"); loc != base+"?saved=basics" {
+			t.Fatalf("location = %q", loc)
+		}
+		rec = serveRequest(h, authedRequest(t, "GET", base+"?saved=basics", owner, nil))
+		if !strings.Contains(rec.Body.String(), "Property details saved.") {
+			t.Fatalf("basics flash missing")
+		}
+	})
+
+	t.Run("reply save", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{
+			"ai_replies_enabled": {"true"}, "autopilot_enabled": {"false"},
+			"host_tone": {"concise_friendly"}, "reply_instructions": {"Greet by name."},
+		}
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/reply", owner, form))
+		if rec.Code != http.StatusSeeOther || h.props.replies != 1 {
+			t.Fatalf("reply = %d replies=%d body=%s", rec.Code, h.props.replies, rec.Body.String())
+		}
+	})
+
+	t.Run("agent cannot write", func(t *testing.T) {
+		for _, p := range []string{"/basics", "/reply", "/access", "/archive"} {
+			h := newPropsHarness(t)
+			rec := serveRequest(h, authedRequest(t, "POST", base+p, agent, url.Values{"confirm": {"yes"}}))
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("agent POST %s = %d, want 403", p, rec.Code)
+			}
+		}
+	})
+
+	t.Run("access rejects bad door mode", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/access", owner, url.Values{"door_code_mode": {"brain"}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad door mode = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("access saves with door mode", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{
+			"wifi_name": {"HarborWifi"}, "access_instructions": {"Side gate."},
+			"door_code_mode": {"phone_last4"},
+		}
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/access", owner, form))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("access = %d body=%s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("archive needs confirmation and redirects to the list", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/archive", owner, url.Values{}))
+		if rec.Code != http.StatusBadRequest || len(h.props.archived) != 0 {
+			t.Fatalf("unconfirmed archive = %d archived=%d, want 400/0", rec.Code, len(h.props.archived))
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/archive", owner, url.Values{"confirm": {"yes"}}))
+		if rec.Code != http.StatusSeeOther || len(h.props.archived) != 1 {
+			t.Fatalf("archive = %d archived=%d", rec.Code, len(h.props.archived))
+		}
+		if loc := rec.Header().Get("Location"); loc != "/properties?saved=archived" {
+			t.Fatalf("location = %q", loc)
+		}
+	})
+}
+
+func TestSectionsCRUD(t *testing.T) {
+	owner := ownerPrincipal()
+	base := "/properties/" + testPropID.String()
+
+	sectionID := func(t *testing.T, h *propsHarness, n int) uuid.UUID {
+		t.Helper()
+		secs := h.sections.secs[testPropID]
+		if len(secs) <= n {
+			t.Fatalf("only %d sections, want %d", len(secs), n+1)
+		}
+		return secs[n].ID
+	}
+
+	t.Run("create defaults to host only", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{"title": {"House rules"}, "body": {"No smoking.\nQuiet after 22:00."}}
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, form))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("create = %d body=%s", rec.Code, rec.Body.String())
+		}
+		id := sectionID(t, h, 0)
+		if h.sections.secs[testPropID][0].Visibility != knowledge.VisibilityHost {
+			t.Fatalf("new section must default to host only")
+		}
+		_ = id
+	})
+
+	t.Run("empty title is a 400", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{"title": {"  "}, "body": {"x"}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("empty title = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("update edit and reorder delete", func(t *testing.T) {
+		h := newPropsHarness(t)
+		for _, title := range []string{"First", "Second"} {
+			rec := serveRequest(h, authedRequest(t, "POST", base+"/sections", owner, url.Values{"title": {title}, "body": {"Body " + title}}))
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("create %s = %d", title, rec.Code)
+			}
+		}
+		first, second := sectionID(t, h, 0), sectionID(t, h, 1)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/sections/"+first.String(), owner,
+			url.Values{"title": {"First edited"}, "body": {"New body"}, "visibility": {"guest"}}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("update = %d", rec.Code)
+		}
+		if got := h.sections.secs[testPropID][0]; got.Title != "First edited" || got.Visibility != "guest" {
+			t.Fatalf("updated = %+v", got)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/move", owner,
+			url.Values{"section_id": {second.String()}, "direction": {"up"}}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("move = %d", rec.Code)
+		}
+		if got := h.sections.secs[testPropID][0].ID; got != second {
+			t.Fatalf("second section did not move up")
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/"+first.String()+"/delete", owner, url.Values{}))
+		if rec.Code != http.StatusSeeOther || len(h.sections.secs[testPropID]) != 1 {
+			t.Fatalf("delete = %d remaining=%d", rec.Code, len(h.sections.secs[testPropID]))
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/sections/move", owner,
+			url.Values{"section_id": {second.String()}, "direction": {"sideways"}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad direction = %d, want 400", rec.Code)
+		}
+	})
+}
+
+func TestImportPreviewAndSave(t *testing.T) {
+	owner := ownerPrincipal()
+	agent := agentPrincipal()
+	base := "/properties/" + testPropID.String()
+	doc := "## House rules\nNo smoking inside.\n\n## Wi-Fi\nWi-Fi password: Seaside2024\n"
+
+	t.Run("preview highlights suspects and keeps line breaks", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/preview", owner, url.Values{"markdown": {doc}}))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("preview = %d body=%s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		for _, want := range []string{"House rules", "Wi-Fi", "Seaside2024", "Move these to Access", "Guests can see"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("preview missing %q", want)
+			}
+		}
+		if strings.Contains(body, `checked`) && !strings.Contains(body, `name="include"`) {
+			t.Fatalf("preview must carry include checkboxes")
+		}
+	})
+
+	t.Run("upload .md file previews the same way", func(t *testing.T) {
+		h := newPropsHarness(t)
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		fw, err := w.CreateFormFile("md_file", "listing.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(fw, doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", base+"/knowledge/import/preview", &buf)
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "owner-session"})
+		req.Header.Set("Origin", "http://example.com")
+		req.Header.Set("X-CSRF-Token", "test-csrf-token")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("upload preview = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Move these to Access") {
+			t.Fatalf("upload preview must flag suspect lines")
+		}
+	})
+	t.Run("empty document is a 400", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/preview", owner, url.Values{"markdown": {"   "}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("empty = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("oversized document gets a readable error", func(t *testing.T) {
+		h := newPropsHarness(t)
+		big := "## Big\n" + strings.Repeat("x", 200*1024)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/preview", owner, url.Values{"markdown": {big}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("oversized = %d, want 400", rec.Code)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "200 KB") || !strings.Contains(strings.ToLower(body), "trim") {
+			t.Fatalf("oversized error must name the limit and how to fix it: %s", body[:min(300, len(body))])
+		}
+	})
+
+	t.Run("save stores chosen sections host only unless ticked guest", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{"markdown": {doc}, "include": {"0"}, "guest_0": {"1"}}
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/save", owner, form))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("save = %d body=%s", rec.Code, rec.Body.String())
+		}
+		secs := h.sections.secs[testPropID]
+		if len(secs) != 1 || secs[0].Title != "House rules" {
+			t.Fatalf("imported = %+v", secs)
+		}
+		if secs[0].Visibility != knowledge.VisibilityGuest {
+			t.Fatalf("ticked section must be guest visible, got %q", secs[0].Visibility)
+		}
+	})
+
+	t.Run("save with nothing ticked is a 400", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/save", owner, url.Values{"markdown": {doc}}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("unticked save = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("agent cannot import", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/preview", agent, url.Values{"markdown": {doc}}))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent preview = %d, want 403", rec.Code)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/save", agent, url.Values{"markdown": {doc}, "include": {"0"}}))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("agent save = %d, want 403", rec.Code)
+		}
+	})
+}
+
+func TestTestBookingAndRevoke(t *testing.T) {
+	owner := ownerPrincipal()
+	base := "/properties/" + testPropID.String()
+
+	bookingForm := url.Values{
+		"guest_name": {"Test Guest"}, "guest_phone": {"+1 555 0100"},
+		"check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
+		"status": {"inquiry"}, "language": {"en"},
+	}
+
+	t.Run("inquiry shows the link once without warnings", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, bookingForm))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("booking = %d body=%s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "/t/"+validTestToken) || !strings.Contains(body, "Copy") {
+			t.Fatalf("one-time link with copy button missing")
+		}
+		if strings.Contains(body, "real Wi-Fi password") {
+			t.Fatalf("inquiry must not carry the confirmed warning")
+		}
+		if len(h.testchat.created) != 1 || h.testchat.created[0].GuestName != "Test Guest" {
+			t.Fatalf("created = %+v", h.testchat.created)
+		}
+	})
+
+	t.Run("confirmed warns about real credentials", func(t *testing.T) {
+		h := newPropsHarness(t)
+		form := url.Values{
+			"guest_name": {"Test Guest"}, "check_in": {"2026-06-20T15:00"},
+			"check_out": {"2026-06-22T11:00"}, "status": {"confirmed"},
+		}
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, form))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "real Wi-Fi password") {
+			t.Fatalf("confirmed = %d, want the credential warning", rec.Code)
+		}
+	})
+
+	t.Run("bad input is a 400", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
+			"guest_name": {"  "}, "check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
+		}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("empty name = %d, want 400", rec.Code)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
+			"guest_name": {"T"}, "check_in": {"not-a-date"}, "check_out": {"2026-06-22T11:00"},
+		}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad date = %d, want 400", rec.Code)
+		}
+	})
+
+	t.Run("links list in thread details and revoke", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "GET", "/inbox/"+testConvID.String(), owner, nil))
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Test links") {
+			t.Fatalf("thread details must list test links: %d", rec.Code)
+		}
+		linkID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		rec = serveRequest(h, authedRequest(t, "POST", "/inbox/"+testConvID.String()+"/test-links/"+linkID+"/revoke", owner, url.Values{}))
+		if rec.Code != http.StatusSeeOther || len(h.testchat.revoked) != 1 {
+			t.Fatalf("revoke = %d revoked=%d", rec.Code, len(h.testchat.revoked))
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", "/inbox/"+testConvID.String()+"/test-links/12121212-1212-4121-8121-121212121212/revoke", owner, url.Values{}))
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("unknown link revoke = %d, want 404", rec.Code)
+		}
+	})
+}
+
+func TestGuestChat(t *testing.T) {
+	owner := ownerPrincipal()
+	_ = owner
+
+	t.Run("unknown token is a clear 404", func(t *testing.T) {
+		for _, path := range []string{"/t/does-not-exist", "/t/does-not-exist/feed"} {
+			h := newPropsHarness(t)
+			req := httptest.NewRequest("GET", path, nil)
+			req.Host = "example.com"
+			rec := httptest.NewRecorder()
+			h.handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("GET %s = %d, want 404", path, rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), "unavailable") {
+				t.Fatalf("GET %s must explain the link is unavailable", path)
+			}
+			assertGuestHeaders(t, rec)
+		}
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("POST", "/t/does-not-exist/messages", strings.NewReader("body=hi"))
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("POST unknown = %d, want 404", rec.Code)
+		}
+	})
+
+	t.Run("thread shows inbound and sent only", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("GET", "/t/"+validTestToken, nil)
+		req.Host = "example.com"
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("guest page = %d", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{
+			"Harbor View Apartment", "What time is check-in?", "Check-in is at 15:00.",
+			"The host will reply", "guest-body", "setInterval", "noindex",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("guest page missing %q", want)
+			}
+		}
+		for _, leak := range []string{"csrf", "draft", "hx-post", "/inbox", "tabler.min.js", "layout"} {
+			if strings.Contains(strings.ToLower(body), leak) {
+				t.Fatalf("guest page leaked dashboard content %q", leak)
+			}
+		}
+		assertGuestHeaders(t, rec)
+	})
+
+	t.Run("feed is messages only", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("GET", "/t/"+validTestToken+"/feed", nil)
+		req.Host = "example.com"
+		req.Header.Set("Accept", "application/json")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("feed = %d", rec.Code)
+		}
+		var out struct {
+			Messages []map[string]any `json:"messages"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("feed json: %v", err)
+		}
+		if len(out.Messages) != 2 {
+			t.Fatalf("feed messages = %d, want 2", len(out.Messages))
+		}
+		for _, m := range out.Messages {
+			if len(m) != 4 {
+				t.Fatalf("feed message carries extra keys: %v", m)
+			}
+			for _, k := range []string{"id", "from", "body", "at"} {
+				if _, ok := m[k]; !ok {
+					t.Fatalf("feed message missing %q: %v", k, m)
+				}
+			}
+		}
+		assertGuestHeaders(t, rec)
+	})
+
+	t.Run("cross-site post is rejected", func(t *testing.T) {
+		for name, setup := range map[string]func(*http.Request){
+			"no origin": func(r *http.Request) {},
+			"cross-site": func(r *http.Request) {
+				r.Header.Set("Origin", "https://evil.example")
+			},
+			"fetch cross-site": func(r *http.Request) {
+				r.Header.Set("Origin", "http://example.com")
+				r.Header.Set("Sec-Fetch-Site", "cross-site")
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				h := newPropsHarness(t)
+				req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=hello"))
+				req.Host = "example.com"
+				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				setup(req)
+				rec := httptest.NewRecorder()
+				h.handler.ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Fatalf("%s post = %d, want 403", name, rec.Code)
+				}
+			})
+		}
+	})
+
+	t.Run("same-origin post sends and redirects", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=hello+there"))
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/t/"+validTestToken {
+			t.Fatalf("post = %d loc=%q, want 303 to the thread", rec.Code, rec.Header().Get("Location"))
+		}
+	})
+
+	t.Run("empty and rate limited posts are kind", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=+++"))
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://example.com")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Write a message first.") {
+			t.Fatalf("empty post = %d, want a friendly 400", rec.Code)
+		}
+		h.testchat.postErr = workflow.ErrRateLimited
+		req = httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=again"))
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://example.com")
+		rec = httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+			t.Fatalf("limited post = %d, want 429 with Retry-After", rec.Code)
+		}
+		if !strings.Contains(strings.ToLower(rec.Body.String()), "wait") {
+			t.Fatalf("rate limit page must tell the guest to wait")
+		}
+	})
+
+	t.Run("token never reaches logs", func(t *testing.T) {
+		h := newPropsHarness(t)
+		h.testchat.listErr = errBoom
+		req := httptest.NewRequest("GET", "/t/"+secretLogToken, nil)
+		req.Host = "example.com"
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("error page = %d, want 500", rec.Code)
+		}
+		logged := h.log.String()
+		if strings.Contains(logged, secretLogToken) {
+			t.Fatalf("log leaked the token: %s", logged)
+		}
+		if !strings.Contains(logged, "/t/[redacted]") {
+			t.Fatalf("log must carry the redacted path: %s", logged)
+		}
+	})
+}
+
+func assertGuestHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+		t.Fatalf("Referrer-Policy = %q, want no-referrer", got)
+	}
+	if got := rec.Header().Get("X-Robots-Tag"); !strings.Contains(got, "noindex") {
+		t.Fatalf("X-Robots-Tag = %q, want noindex", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if csp == "" || strings.Contains(csp, "https:") {
+		t.Fatalf("guest page must keep the locked-down CSP, got %q", csp)
+	}
+}
+
+func TestActionItemsPropertyTimezone(t *testing.T) {
+	h := newPropsHarness(t)
+	rec := serveRequest(h, authedRequest(t, "GET", "/action-items", ownerPrincipal(), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("action items = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "Jun 15, 08:00") {
+		t.Fatalf("item time must render in America/New_York, body:\n%s", body[:min(800, len(body))])
+	}
+	if strings.Contains(body, "Jun 15, 12:00 UTC") {
+		t.Fatalf("item time must not render as bare UTC")
+	}
+}
