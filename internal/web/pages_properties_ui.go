@@ -331,9 +331,11 @@ func (s *Server) propertyAccessUpdateUI(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if s.pool == nil || !s.usingPropsService() {
-		// Without a database there is nothing to persist; keep the audit
-		// trail when an audit service is wired. Metadata names fields only.
+	// The SQL access handler is the write path whenever a database is
+	// wired (RLS enforces tenancy). Without one there is nothing to
+	// persist; keep the audit trail when an audit service is wired.
+	if s.pool == nil {
+		// Audit metadata names fields only, never values.
 		changed := []string{}
 		for _, f := range []struct{ name, value string }{
 			{"wifi_name", r.FormValue("wifi_name")},
