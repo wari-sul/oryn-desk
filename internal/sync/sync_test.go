@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/pms"
 	"github.com/wari-sul/oryn-desk/internal/store"
@@ -137,7 +139,7 @@ func fixtureAdapter() *mockAdapter {
 			{ExternalID: "res-3", PropertyExternalID: "prop-3", GuestExternalID: "guest-3", Status: "inquiry", CheckIn: checkIn, CheckOut: checkOut, Source: "mock", TotalAmount: "100.00", Currency: "USD", GuestCount: 1},
 		},
 		messages: []pms.PMSMessage{
-			{ExternalID: "msg-1", ThreadExternalID: "thread-1", Direction: "inbound", Author: "guest", Body: "Hi, what time is check-in?", Language: "en", SentAt: sent},
+			{ExternalID: "msg-1", ThreadExternalID: "thread-1", Direction: "inbound", Author: "guest", Body: "Hi, what time is check-in?", Language: "en", SentAt: sent, PropertyExternalID: "prop-1", ReservationExternalID: "res-1", GuestExternalID: "guest-1"},
 			{ExternalID: "msg-2", ThreadExternalID: "thread-1", Direction: "outbound", Author: "host", Body: "Check-in is 15:00.", Language: "en", SentAt: sent.Add(time.Minute)},
 			{ExternalID: "msg-3", ThreadExternalID: "thread-2", Direction: "inbound", Author: "guest", Body: "Thanks!", Language: "de", SentAt: sent.Add(2 * time.Minute)},
 		},
@@ -154,6 +156,11 @@ type env struct {
 }
 
 func eachOwner(t *testing.T, adapter *mockAdapter, fn func(t *testing.T, e env)) {
+	t.Helper()
+	eachOwnerWithAdapter(t, adapter, fn)
+}
+
+func eachOwnerWithAdapter(t *testing.T, adapter pms.PMSAdapter, fn func(t *testing.T, e env)) {
 	t.Helper()
 	for _, o := range storetest.Owners() {
 		t.Run(string(o), func(t *testing.T) {
@@ -217,6 +224,48 @@ func tenantCount(t *testing.T, e env, tenant uuid.UUID, table string) int {
 	return n
 }
 
+// conversationRouting returns the linked external ids for a thread.
+func conversationRouting(t *testing.T, e env, tenant uuid.UUID, thread string) (property, guest, reservation string) {
+	t.Helper()
+	err := store.WithTenantTx(e.ctx, e.pool, tenant, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `
+			SELECT coalesce(p.external_id, ''), coalesce(g.external_id, ''), coalesce(r.external_id, '')
+			FROM conversations c
+			LEFT JOIN properties p ON p.tenant_id = c.tenant_id AND p.id = c.property_id
+			LEFT JOIN guests g ON g.tenant_id = c.tenant_id AND g.id = c.guest_id
+			LEFT JOIN reservations r ON r.tenant_id = c.tenant_id AND r.id = c.reservation_id
+			WHERE c.tenant_id = $1 AND c.external_thread_id = $2`, tenant, thread).Scan(&property, &guest, &reservation)
+	})
+	if err != nil {
+		t.Fatalf("conversation routing %s: %v", thread, err)
+	}
+	return property, guest, reservation
+}
+
+func draftDedupeKeys(t *testing.T, e env, tenant uuid.UUID) []string {
+	t.Helper()
+	var keys []string
+	err := store.WithTenantTx(e.ctx, e.pool, tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(e.ctx, `SELECT dedupe_key FROM jobs WHERE kind = $1 ORDER BY id`, events.JobGenerateDraft)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				return err
+			}
+			keys = append(keys, key)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatalf("draft jobs: %v", err)
+	}
+	return keys
+}
+
 func TestSyncMultiPageAndIdempotent(t *testing.T) {
 	eachOwner(t, fixtureAdapter(), func(t *testing.T, e env) {
 		integrationID := seedIntegration(t, e, tenantA, "a", "active")
@@ -243,6 +292,23 @@ func TestSyncMultiPageAndIdempotent(t *testing.T) {
 		// Only properties with non-empty metadata get a pms_import row.
 		if n := tenantCount(t, e, tenantA, "property_knowledge"); n != 2 {
 			t.Errorf("property_knowledge = %d, want 2 pms_import rows", n)
+		}
+		if prop, guest, res := conversationRouting(t, e, tenantA, "thread-1"); prop != "prop-1" || guest != "guest-1" || res != "res-1" {
+			t.Errorf("thread-1 routing = %s/%s/%s, want prop-1/guest-1/res-1", prop, guest, res)
+		}
+		if prop, guest, res := conversationRouting(t, e, tenantA, "thread-2"); prop != "" || guest != "" || res != "" {
+			t.Errorf("thread-2 routing = %s/%s/%s, want unlinked", prop, guest, res)
+		}
+		var routedMsgID uuid.UUID
+		err = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `SELECT id FROM messages WHERE tenant_id = $1 AND external_id = 'msg-1'`, tenantA).Scan(&routedMsgID)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantDraftKeys := []string{"draft:" + routedMsgID.String()}
+		if keys := draftDedupeKeys(t, e, tenantA); !slices.Equal(keys, wantDraftKeys) {
+			t.Errorf("draft jobs = %v, want %v", keys, wantDraftKeys)
 		}
 
 		var cursorText string
@@ -272,6 +338,9 @@ func TestSyncMultiPageAndIdempotent(t *testing.T) {
 			if n := tenantCount(t, e, tenantA, table); n != want {
 				t.Errorf("after re-sync tenant A %s = %d, want %d (no duplicates)", table, n, want)
 			}
+		}
+		if keys := draftDedupeKeys(t, e, tenantA); !slices.Equal(keys, wantDraftKeys) {
+			t.Errorf("draft jobs after re-sync = %v, want %v (no duplicates)", keys, wantDraftKeys)
 		}
 
 		// Tenant isolation: tenant B sees none of tenant A's synced rows.
@@ -311,6 +380,67 @@ func TestReconcileAllAcrossTenants(t *testing.T) {
 				if n := tenantCount(t, e, tenant, table); n != want {
 					t.Errorf("tenant %s %s = %d, want %d after ReconcileAll", tenant, table, n, want)
 				}
+			}
+		}
+	})
+}
+
+func TestSyncUnroutableMessageKeepsSafeDefaults(t *testing.T) {
+	adapter := fixtureAdapter()
+	adapter.messages = append([]pms.PMSMessage{{
+		ExternalID: "msg-unrouted", ThreadExternalID: "thread-unrouted",
+		Direction: "inbound", Author: "guest", Body: "Where am I?", Language: "en",
+		SentAt:             time.Date(2030, 1, 9, 11, 0, 0, 0, time.UTC),
+		PropertyExternalID: "prop-missing", GuestExternalID: "guest-missing", ReservationExternalID: "res-missing",
+	}}, adapter.messages...)
+	eachOwner(t, adapter, func(t *testing.T, e env) {
+		integrationID := seedIntegration(t, e, tenantA, "a", "active")
+		if _, err := e.svc.SyncIntegration(e.ctx, tenantA, integrationID); err != nil {
+			t.Fatalf("SyncIntegration: %v", err)
+		}
+		if prop, guest, res := conversationRouting(t, e, tenantA, "thread-unrouted"); prop != "" || guest != "" || res != "" {
+			t.Errorf("unroutable thread links = %s/%s/%s, want all empty", prop, guest, res)
+		}
+		var unroutedDrafts int
+		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `
+				SELECT count(*) FROM jobs
+				WHERE kind = $1 AND payload->>'conversation_id' =
+					(SELECT id::text FROM conversations WHERE external_thread_id = 'thread-unrouted')`,
+				events.JobGenerateDraft).Scan(&unroutedDrafts)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unroutedDrafts != 0 {
+			t.Errorf("draft jobs for unroutable thread = %d, want 0", unroutedDrafts)
+		}
+	})
+}
+
+func TestSyncMockAdapterRoutesThreadsAndEnqueuesDrafts(t *testing.T) {
+	eachOwnerWithAdapter(t, pms.NewMockAdapter(), func(t *testing.T, e env) {
+		integrationID := seedIntegration(t, e, tenantA, "a", "active")
+		report, err := e.svc.SyncIntegration(e.ctx, tenantA, integrationID)
+		if err != nil {
+			t.Fatalf("SyncIntegration: %v", err)
+		}
+		if report.Messages != 4 {
+			t.Fatalf("messages = %d, want 4", report.Messages)
+		}
+		if prop, guest, res := conversationRouting(t, e, tenantA, "thread-1"); prop != "prop-1" || guest != "guest-1" || res != "res-1" {
+			t.Errorf("thread-1 routing = %s/%s/%s, want prop-1/guest-1/res-1", prop, guest, res)
+		}
+		if prop, guest, res := conversationRouting(t, e, tenantA, "thread-2"); prop != "prop-2" || guest != "guest-2" || res != "res-2" {
+			t.Errorf("thread-2 routing = %s/%s/%s, want prop-2/guest-2/res-2", prop, guest, res)
+		}
+		keys := draftDedupeKeys(t, e, tenantA)
+		if len(keys) != 2 {
+			t.Fatalf("draft jobs = %v, want 2 for the inbound guest messages", keys)
+		}
+		for _, key := range keys {
+			if !strings.HasPrefix(key, "draft:") {
+				t.Errorf("draft dedupe key = %q, want draft:<message id>", key)
 			}
 		}
 	})

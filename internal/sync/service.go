@@ -11,10 +11,13 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/pms"
+	"github.com/wari-sul/oryn-desk/internal/queue"
 	"github.com/wari-sul/oryn-desk/internal/store"
 )
 
@@ -86,6 +89,74 @@ func timePtr(t time.Time) *time.Time {
 		return nil
 	}
 	return &t
+}
+
+type generateDraftPayload struct {
+	ConversationID   uuid.UUID `json:"conversation_id"`
+	TriggerMessageID uuid.UUID `json:"trigger_message_id"`
+	MessageID        uuid.UUID `json:"message_id,omitempty"`
+}
+
+type messageRouting struct {
+	propertyID    pgtype.UUID
+	guestID       pgtype.UUID
+	reservationID pgtype.UUID
+}
+
+func pgUUID(u uuid.UUID) pgtype.UUID {
+	if u == uuid.Nil {
+		return pgtype.UUID{}
+	}
+	return pgtype.UUID{Bytes: u, Valid: true}
+}
+
+// resolveMessageRouting maps optional PMS external ids to local rows.
+// Anything that does not resolve stays NULL: a message is never linked to a
+// guessed property, guest, or reservation.
+func resolveMessageRouting(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, m pms.PMSMessage) (messageRouting, error) {
+	var r messageRouting
+	if id := strings.TrimSpace(m.ReservationExternalID); id != "" {
+		var rid, pid, gid uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT id, property_id, guest_id FROM reservations
+			WHERE tenant_id = $1 AND external_id = $2`, tenantID, id).Scan(&rid, &pid, &gid)
+		switch {
+		case err == nil:
+			r.reservationID = pgUUID(rid)
+			r.propertyID = pgUUID(pid)
+			r.guestID = pgUUID(gid)
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
+			return r, fmt.Errorf("sync: resolve reservation %q: %w", id, err)
+		}
+	}
+	if !r.propertyID.Valid {
+		if id := strings.TrimSpace(m.PropertyExternalID); id != "" {
+			var pid uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT id FROM properties WHERE tenant_id = $1 AND external_id = $2`, tenantID, id).Scan(&pid)
+			switch {
+			case err == nil:
+				r.propertyID = pgUUID(pid)
+			case errors.Is(err, pgx.ErrNoRows):
+			default:
+				return r, fmt.Errorf("sync: resolve property %q: %w", id, err)
+			}
+		}
+	}
+	if !r.guestID.Valid {
+		if id := strings.TrimSpace(m.GuestExternalID); id != "" {
+			var gid uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT id FROM guests WHERE tenant_id = $1 AND external_id = $2`, tenantID, id).Scan(&gid)
+			switch {
+			case err == nil:
+				r.guestID = pgUUID(gid)
+			case errors.Is(err, pgx.ErrNoRows):
+			default:
+				return r, fmt.Errorf("sync: resolve guest %q: %w", id, err)
+			}
+		}
+	}
+	return r, nil
 }
 
 func validReservationStatus(s string) bool {
@@ -304,11 +375,16 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 					return fmt.Errorf("sync: resolve conversation %q: %w", m.ThreadExternalID, err)
 				}
 				if errors.Is(err, pgx.ErrNoRows) {
+					routing, rerr := resolveMessageRouting(ctx, tx, tenantID, m)
+					if rerr != nil {
+						return rerr
+					}
 					if err := tx.QueryRow(ctx, `
-						INSERT INTO conversations (tenant_id, integration_id, external_thread_id, channel, last_message_at)
-						VALUES ($1, $2, $3, $4, $5)
+						INSERT INTO conversations (tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, last_message_at)
+						VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 						ON CONFLICT (tenant_id, external_thread_id) DO NOTHING
-						RETURNING id`, tenantID, integrationID, m.ThreadExternalID, provider, timePtr(m.SentAt)).Scan(&convID); err != nil {
+						RETURNING id`, tenantID, routing.propertyID, routing.guestID, routing.reservationID,
+						integrationID, m.ThreadExternalID, provider, timePtr(m.SentAt)).Scan(&convID); err != nil {
 						if !errors.Is(err, pgx.ErrNoRows) {
 							return fmt.Errorf("sync: create conversation %q: %w", m.ThreadExternalID, err)
 						}
@@ -330,26 +406,52 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 			if m.Direction == "outbound" {
 				msgStatus = "sent"
 			}
-			tag, err := tx.Exec(ctx, `
+			var msgID uuid.UUID
+			err := tx.QueryRow(ctx, `
 				INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status, sent_at)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-				ON CONFLICT (tenant_id, external_id) DO NOTHING`,
-				tenantID, convID, m.ExternalID, m.Direction, m.Author, m.Body, lang, msgStatus, timePtr(m.SentAt))
+				ON CONFLICT (tenant_id, external_id) DO NOTHING
+				RETURNING id`,
+				tenantID, convID, m.ExternalID, m.Direction, m.Author, m.Body, lang, msgStatus, timePtr(m.SentAt)).Scan(&msgID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				report.Skipped++
+				continue
+			}
 			if err != nil {
 				return fmt.Errorf("sync: insert message %q: %w", m.ExternalID, err)
 			}
-			if tag.RowsAffected() == 1 {
-				report.Messages++
-				if sent := timePtr(m.SentAt); sent != nil {
-					if _, err := tx.Exec(ctx, `
-						UPDATE conversations SET last_message_at = $3
-						WHERE tenant_id = $1 AND id = $2 AND (last_message_at IS NULL OR $3 > last_message_at)`,
-						tenantID, convID, *sent); err != nil {
-						return fmt.Errorf("sync: touch conversation %q: %w", m.ThreadExternalID, err)
-					}
+			report.Messages++
+			if sent := timePtr(m.SentAt); sent != nil {
+				if _, err := tx.Exec(ctx, `
+					UPDATE conversations SET last_message_at = $3
+					WHERE tenant_id = $1 AND id = $2 AND (last_message_at IS NULL OR $3 > last_message_at)`,
+					tenantID, convID, *sent); err != nil {
+					return fmt.Errorf("sync: touch conversation %q: %w", m.ThreadExternalID, err)
 				}
-			} else {
-				report.Skipped++
+			}
+			if status != "active" || m.Direction != "inbound" || m.Author != "guest" {
+				continue
+			}
+			var propertyID pgtype.UUID
+			if err := tx.QueryRow(ctx, `
+				SELECT property_id FROM conversations WHERE tenant_id = $1 AND id = $2`,
+				tenantID, convID).Scan(&propertyID); err != nil {
+				return fmt.Errorf("sync: load conversation property %q: %w", m.ThreadExternalID, err)
+			}
+			if !propertyID.Valid {
+				// Unroutable thread: keep the message but do not draft.
+				continue
+			}
+			payload, err := json.Marshal(generateDraftPayload{
+				ConversationID:   convID,
+				TriggerMessageID: msgID,
+				MessageID:        msgID,
+			})
+			if err != nil {
+				return fmt.Errorf("sync: marshal draft job: %w", err)
+			}
+			if _, _, err := queue.Enqueue(ctx, tx, tenantID, events.JobGenerateDraft, payload, "draft:"+msgID.String(), time.Time{}); err != nil {
+				return err
 			}
 		}
 		return nil

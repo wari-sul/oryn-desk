@@ -168,10 +168,10 @@ func mockReservations(now time.Time) []PMSReservation {
 
 func mockMessages(now time.Time) []PMSMessage {
 	return []PMSMessage{
-		{ExternalID: "msg-1", ThreadExternalID: "thread-1", Direction: "inbound", Author: "guest", Body: "Hi, what time is check-in?", Language: "en", SentAt: now.Add(-3 * time.Hour)},
-		{ExternalID: "msg-2", ThreadExternalID: "thread-1", Direction: "outbound", Author: "host", Body: "Hi Clara, check-in is from 15:00. Let me know if you need anything else.", Language: "en", SentAt: now.Add(-2 * time.Hour)},
-		{ExternalID: "msg-3", ThreadExternalID: "thread-2", Direction: "inbound", Author: "guest", Body: "Hola, a que hora es el check-in?", Language: "es", SentAt: now.Add(-90 * time.Minute)},
-		{ExternalID: "msg-4", ThreadExternalID: "thread-2", Direction: "outbound", Author: "host", Body: "Hola Mateo, el check-in es a partir de las 16:00.", Language: "es", SentAt: now.Add(-30 * time.Minute)},
+		{ExternalID: "msg-1", ThreadExternalID: "thread-1", Direction: "inbound", Author: "guest", Body: "Hi, what time is check-in?", Language: "en", SentAt: now.Add(-3 * time.Hour), PropertyExternalID: "prop-1", ReservationExternalID: "res-1", GuestExternalID: "guest-1"},
+		{ExternalID: "msg-2", ThreadExternalID: "thread-1", Direction: "outbound", Author: "host", Body: "Hi Clara, check-in is from 15:00. Let me know if you need anything else.", Language: "en", SentAt: now.Add(-2 * time.Hour), PropertyExternalID: "prop-1", ReservationExternalID: "res-1", GuestExternalID: "guest-1"},
+		{ExternalID: "msg-3", ThreadExternalID: "thread-2", Direction: "inbound", Author: "guest", Body: "Hola, a que hora es el check-in?", Language: "es", SentAt: now.Add(-90 * time.Minute), PropertyExternalID: "prop-2", ReservationExternalID: "res-2", GuestExternalID: "guest-2"},
+		{ExternalID: "msg-4", ThreadExternalID: "thread-2", Direction: "outbound", Author: "host", Body: "Hola Mateo, el check-in es a partir de las 16:00.", Language: "es", SentAt: now.Add(-30 * time.Minute), PropertyExternalID: "prop-2", ReservationExternalID: "res-2", GuestExternalID: "guest-2"},
 	}
 }
 
@@ -556,6 +556,15 @@ func parseWebhookPayload(payload []byte) (WebhookEvent, error) {
 	if ev.Author, err = optionalWebhookField(fields, "guest", "author", "Author"); err != nil {
 		return WebhookEvent{}, err
 	}
+	if ev.PropertyExternalID, err = optionalWebhookField(fields, "", "property_external_id", "external_property_id", "property_id", "propertyId", "PropertyExternalID"); err != nil {
+		return WebhookEvent{}, err
+	}
+	if ev.ReservationExternalID, err = optionalWebhookField(fields, "", "reservation_external_id", "external_reservation_id", "reservation_id", "reservationId", "ReservationExternalID"); err != nil {
+		return WebhookEvent{}, err
+	}
+	if ev.GuestExternalID, err = optionalWebhookField(fields, "", "guest_external_id", "external_guest_id", "guest_id", "guestId", "GuestExternalID"); err != nil {
+		return WebhookEvent{}, err
+	}
 	return ev, nil
 }
 
@@ -574,14 +583,17 @@ func (m *MockAdapter) ParseWebhook(ctx context.Context, payload []byte) (Webhook
 }
 
 type webhookWire struct {
-	Type              string `json:"type"`
-	Provider          string `json:"provider"`
-	ExternalAccountID string `json:"external_account_id"`
-	ExternalThreadID  string `json:"external_thread_id"`
-	ExternalMessageID string `json:"external_message_id"`
-	Body              string `json:"body"`
-	Language          string `json:"language"`
-	Author            string `json:"author"`
+	Type                  string `json:"type"`
+	Provider              string `json:"provider"`
+	ExternalAccountID     string `json:"external_account_id"`
+	ExternalThreadID      string `json:"external_thread_id"`
+	ExternalMessageID     string `json:"external_message_id"`
+	Body                  string `json:"body"`
+	Language              string `json:"language"`
+	Author                string `json:"author"`
+	PropertyExternalID    string `json:"property_external_id,omitempty"`
+	ReservationExternalID string `json:"reservation_external_id,omitempty"`
+	GuestExternalID       string `json:"guest_external_id,omitempty"`
 }
 
 func BuildWebhookPayload(ev WebhookEvent) ([]byte, error) {
@@ -598,14 +610,17 @@ func BuildWebhookPayload(ev WebhookEvent) ([]byte, error) {
 		return nil, fmt.Errorf("%w: missing required field %q", ErrInvalidWebhookPayload, "body")
 	}
 	wire := webhookWire{
-		Type:              ev.Type,
-		Provider:          ev.Provider,
-		ExternalAccountID: ev.ExternalAccountID,
-		ExternalThreadID:  ev.ExternalThreadID,
-		ExternalMessageID: ev.ExternalMessageID,
-		Body:              ev.Body,
-		Language:          ev.Language,
-		Author:            ev.Author,
+		Type:                  ev.Type,
+		Provider:              ev.Provider,
+		ExternalAccountID:     ev.ExternalAccountID,
+		ExternalThreadID:      ev.ExternalThreadID,
+		ExternalMessageID:     ev.ExternalMessageID,
+		Body:                  ev.Body,
+		Language:              ev.Language,
+		Author:                ev.Author,
+		PropertyExternalID:    ev.PropertyExternalID,
+		ReservationExternalID: ev.ReservationExternalID,
+		GuestExternalID:       ev.GuestExternalID,
 	}
 	if wire.Type == "" {
 		wire.Type = "message.created"

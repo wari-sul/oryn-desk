@@ -263,11 +263,18 @@ func TestMockAdapterFixturesAndPagination(t *testing.T) {
 		t.Fatalf("messages pages = %d, want multi-page", messagePages)
 	}
 	threads := make(map[string]bool)
+	routed := 0
 	for _, m := range messages {
 		threads[m.ThreadExternalID] = true
+		if m.PropertyExternalID != "" || m.ReservationExternalID != "" || m.GuestExternalID != "" {
+			routed++
+		}
 	}
 	if !threads["thread-1"] || !threads["thread-2"] {
 		t.Fatalf("message threads = %v", messages)
+	}
+	if routed == 0 {
+		t.Fatalf("messages = %v, want at least one thread with routing ids", messages)
 	}
 
 	// Deterministic order on a fresh pass, and offset cursor accepts
@@ -620,20 +627,27 @@ func TestMockWebhookParseAndBuild(t *testing.T) {
 	ctx := context.Background()
 	adapter := NewMockAdapter()
 	ev := WebhookEvent{
-		Type:              "message.created",
-		Provider:          "mock",
-		ExternalAccountID: "mock-account",
-		ExternalThreadID:  "thread-1",
-		ExternalMessageID: "msg-99",
-		Body:              "What time is check-in?",
-		Language:          "en",
-		Author:            "guest",
+		Type:                  "message.created",
+		Provider:              "mock",
+		ExternalAccountID:     "mock-account",
+		ExternalThreadID:      "thread-1",
+		ExternalMessageID:     "msg-99",
+		Body:                  "What time is check-in?",
+		Language:              "en",
+		Author:                "guest",
+		PropertyExternalID:    "prop-1",
+		ReservationExternalID: "res-1",
+		GuestExternalID:       "guest-1",
 	}
 	payload, err := BuildWebhookPayload(ev)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"external_account_id":"mock-account"`, `"external_thread_id":"thread-1"`, `"external_message_id":"msg-99"`, `"body":"What time is check-in?"`} {
+	for _, want := range []string{
+		`"external_account_id":"mock-account"`, `"external_thread_id":"thread-1"`,
+		`"external_message_id":"msg-99"`, `"body":"What time is check-in?"`,
+		`"property_external_id":"prop-1"`, `"reservation_external_id":"res-1"`, `"guest_external_id":"guest-1"`,
+	} {
 		if !strings.Contains(string(payload), want) {
 			t.Fatalf("payload %s missing %s", payload, want)
 		}
@@ -644,7 +658,9 @@ func TestMockWebhookParseAndBuild(t *testing.T) {
 	}
 	if parsed.Type != ev.Type || parsed.Provider != ev.Provider || parsed.ExternalAccountID != ev.ExternalAccountID ||
 		parsed.ExternalThreadID != ev.ExternalThreadID || parsed.ExternalMessageID != ev.ExternalMessageID ||
-		parsed.Body != ev.Body || parsed.Language != ev.Language || parsed.Author != ev.Author {
+		parsed.Body != ev.Body || parsed.Language != ev.Language || parsed.Author != ev.Author ||
+		parsed.PropertyExternalID != ev.PropertyExternalID || parsed.ReservationExternalID != ev.ReservationExternalID ||
+		parsed.GuestExternalID != ev.GuestExternalID {
 		t.Fatalf("parsed = %+v, want %+v", parsed, ev)
 	}
 	if string(parsed.Raw) != string(payload) {

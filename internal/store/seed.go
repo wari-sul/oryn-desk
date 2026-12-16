@@ -149,7 +149,7 @@ func Seed(ctx context.Context, conn *pgx.Conn, opts SeedOptions) error {
 			    check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, host_tone,
 			    wifi_name, wifi_password, door_code, access_instructions)
 			  VALUES ($1, $2, $3, 'prop-b1', 'Alpine Ridge Cabin', '12 Alpine Ridge Road', 'UTC',
-			    '15:00', '11:00', 24, false, 'warm_professional',
+			    '15:00', '11:00', 24, false, '',
 			    'AlpineRidge', 'pine-trail-12', '2846#', 'Enter 2846# on the keypad beside the front door.')
 			  ON CONFLICT DO NOTHING`,
 				[]any{SeedTenantBPropertyID, SeedTenantB, SeedTenantBIntegrationID}},
@@ -209,7 +209,7 @@ func Seed(ctx context.Context, conn *pgx.Conn, opts SeedOptions) error {
 			    check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, host_tone,
 			    wifi_name, wifi_password, door_code, access_instructions)
 			  VALUES ($1, $2, $3, 'prop-1', 'Sunny Loft', '120 Harbor Walk, Apt 4B', 'UTC',
-			    '15:00', '11:00', 24, false, 'warm_professional',
+			    '15:00', '11:00', 24, false, '',
 			    'Harborlight-4B', 'surf-wave-94', '4829#', 'Enter 4829# on the Schlage keypad to the right of door 4B.')
 			  ON CONFLICT DO NOTHING`,
 				[]any{SeedPropertyID, SeedTenantA, SeedIntegrationID}},
@@ -217,7 +217,7 @@ func Seed(ctx context.Context, conn *pgx.Conn, opts SeedOptions) error {
 			    check_in_time, check_out_time, pre_checkin_window_hours, autopilot_enabled, host_tone,
 			    wifi_name, wifi_password, door_code, access_instructions)
 			  VALUES ($1, $2, $3, 'prop-2', 'Marina Penthouse', '88 Marina Bay, PH 2', 'UTC',
-			    '15:00', '11:00', 24, true, 'warm_professional',
+			    '15:00', '11:00', 24, true, '',
 			    'Marina-PH', 'anchor-2026', '7710#', 'Enter 7710# on the keypad at the penthouse door.')
 			  ON CONFLICT DO NOTHING`,
 				[]any{SeedProperty2ID, SeedTenantA, SeedIntegrationID}},

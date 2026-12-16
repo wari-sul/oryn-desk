@@ -123,7 +123,7 @@ func seedGraph(t *testing.T, e env, tenant uuid.UUID, tag string, o seedOpts) ms
 			args []any
 		}{
 			{`INSERT INTO properties (id, tenant_id, integration_id, external_id, name, autopilot_enabled, host_tone)
-			  VALUES ($1, $2, $3, $4, 'Sunny Loft', $5, 'warm_professional')`,
+			  VALUES ($1, $2, $3, $4, 'Sunny Loft', $5, '')`,
 				[]any{s.property, tenant, nullableArg(o.withIntegration, s.integration), "prop-" + tag, o.autopilot}},
 			{`INSERT INTO guests (id, tenant_id, external_id, name, language)
 			  VALUES ($1, $2, $3, 'Test Guest', 'en')`, []any{s.guest, tenant, "guest-" + tag}},
@@ -196,6 +196,30 @@ func fetchJob(t *testing.T, e env, tenant uuid.UUID, kind string) (int64, json.R
 		t.Fatalf("fetch job %s: %v", kind, err)
 	}
 	return id, payload
+}
+
+func fetchJobs(t *testing.T, e env, tenant uuid.UUID, kind string) []json.RawMessage {
+	t.Helper()
+	var out []json.RawMessage
+	err := store.WithTenantTx(e.ctx, e.pool, tenant, func(tx pgx.Tx) error {
+		rows, err := tx.Query(e.ctx, `SELECT payload FROM jobs WHERE kind = $1 ORDER BY id`, kind)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw json.RawMessage
+			if err := rows.Scan(&raw); err != nil {
+				return err
+			}
+			out = append(out, raw)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		t.Fatalf("fetch jobs %s: %v", kind, err)
+	}
+	return out
 }
 
 func jobState(t *testing.T, e env, tenant uuid.UUID, id int64) (string, int32) {
@@ -1260,6 +1284,125 @@ func TestWebhookRoutesOptionalIDsAndFallsBackToGuestLanguage(t *testing.T) {
 		calls := engine.recorded()
 		if len(calls) != 1 || calls[0].GuestLanguage != "es" {
 			t.Fatalf("ai turn language = %+v, want es", calls)
+		}
+	})
+}
+
+func TestIngestWebhookRoutesEventIDsToSecondProperty(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		first := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
+		prop2, guest2, res2 := uuid.New(), uuid.New(), uuid.New()
+		err := pgx.BeginFunc(e.ctx, e.ownerPool, func(tx pgx.Tx) error {
+			if err := store.ScopeTenant(e.ctx, tx, msgTenantA); err != nil {
+				return err
+			}
+			stmts := []struct {
+				sql  string
+				args []any
+			}{
+				{`INSERT INTO properties (id, tenant_id, integration_id, external_id, name)
+				  VALUES ($1, $2, $3, 'prop-second', 'Marina Penthouse')`, []any{prop2, msgTenantA, first.integration}},
+				{`INSERT INTO guests (id, tenant_id, external_id, name, language)
+				  VALUES ($1, $2, 'guest-second', 'Mateo Silva', 'es')`, []any{guest2, msgTenantA}},
+				{`INSERT INTO reservations (id, tenant_id, property_id, guest_id, external_id, status)
+				  VALUES ($1, $2, $3, $4, 'res-second', 'confirmed')`, []any{res2, msgTenantA, prop2, guest2}},
+			}
+			for _, st := range stmts {
+				if _, err := tx.Exec(e.ctx, st.sql, st.args...); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
+
+		ev := pms.WebhookEvent{
+			Provider: "mock", ExternalThreadID: "thread-ev-routed", ExternalMessageID: "msg-ev-routed",
+			Body: "Hola", Author: "guest",
+			PropertyExternalID: "prop-second", GuestExternalID: "guest-second", ReservationExternalID: "res-second",
+		}
+		if err := svc.IngestWebhook(e.ctx, msgTenantA, ev); err != nil {
+			t.Fatal(err)
+		}
+		var propID, guestID, resID pgtype.UUID
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `
+				SELECT property_id, guest_id, reservation_id FROM conversations
+				WHERE external_thread_id = 'thread-ev-routed'`).Scan(&propID, &guestID, &resID)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !propID.Valid || uuid.UUID(propID.Bytes) != prop2 ||
+			!guestID.Valid || uuid.UUID(guestID.Bytes) != guest2 ||
+			!resID.Valid || uuid.UUID(resID.Bytes) != res2 {
+			t.Fatalf("event-routed conversation links = %v/%v/%v, want second property/guest/reservation", propID, guestID, resID)
+		}
+
+		// Absent routing ids keep the first-property fallback.
+		evFallback := pms.WebhookEvent{
+			Provider: "mock", ExternalThreadID: "thread-ev-fallback", ExternalMessageID: "msg-ev-fallback",
+			Body: "Hi", Author: "guest",
+		}
+		if err := svc.IngestWebhook(e.ctx, msgTenantA, evFallback); err != nil {
+			t.Fatal(err)
+		}
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `
+				SELECT property_id FROM conversations WHERE external_thread_id = 'thread-ev-fallback'`).Scan(&propID)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !propID.Valid || uuid.UUID(propID.Bytes) != first.property {
+			t.Fatalf("fallback conversation property = %v, want first property %s", propID, first.property)
+		}
+	})
+}
+
+func TestGenerateDraftHostTonePrecedence(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		inherit := seedGraph(t, e, msgTenantA, "tone-a", seedOpts{withIntegration: true, withConversation: true})
+		override := seedGraph(t, e, msgTenantA, "tone-b", seedOpts{withIntegration: true, withConversation: true})
+		err := pgx.BeginFunc(e.ctx, e.ownerPool, func(tx pgx.Tx) error {
+			if err := store.ScopeTenant(e.ctx, tx, msgTenantA); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(e.ctx, `UPDATE tenants SET settings = '{"host_tone":"concise_friendly"}' WHERE id = $1`, msgTenantA); err != nil {
+				return err
+			}
+			_, err := tx.Exec(e.ctx, `UPDATE properties SET host_tone = 'luxury_concierge' WHERE id = $1`, override.property)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		engine := &fakeAI{result: safeTurn("hi")}
+		svc := workflow.NewMessagingService(e.pool,
+			fakeRegistry{adapters: map[string]pms.PMSAdapter{"mock": &fakeAdapter{}}},
+			knowledge.NewService(e.pool), &fakeSync{}, engine, "mock-secret")
+		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, inherit.conversation, "inherit", "en"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, override.conversation, "override", "en"); err != nil {
+			t.Fatal(err)
+		}
+		for _, payload := range fetchJobs(t, e, msgTenantA, events.JobGenerateDraft) {
+			runGenerate(t, e, svc, msgTenantA, payload)
+		}
+		got := map[string]string{}
+		for _, call := range engine.recorded() {
+			got[call.GuestMessage] = call.HostTone
+		}
+		if got["inherit"] != "concise_friendly" {
+			t.Errorf("inherited tone = %q, want tenant concise_friendly", got["inherit"])
+		}
+		if got["override"] != "luxury_concierge" {
+			t.Errorf("override tone = %q, want property luxury_concierge", got["override"])
 		}
 	})
 }
