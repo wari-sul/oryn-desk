@@ -137,6 +137,29 @@ func (s *Server) propertiesPage(w http.ResponseWriter, r *http.Request) {
 	s.renderDashboard(w, r, "properties.html", data)
 }
 
+// savedMessage maps a fixed set of flash keys to static text. Unknown
+// keys render nothing, so the query value is never echoed into the page.
+func savedMessage(key string) string {
+	switch key {
+	case "knowledge":
+		return "Structured knowledge saved."
+	case "sop":
+		return "SOP notes saved."
+	case "import":
+		return "PMS import finished."
+	case "access":
+		return "Access settings saved."
+	case "autopilot":
+		return "Autopilot setting saved."
+	default:
+		return ""
+	}
+}
+
+func propertySavedURL(id uuid.UUID, key string) string {
+	return "/properties/" + id.String() + "?saved=" + key
+}
+
 func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -165,7 +188,7 @@ func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
 		view.WifiName = ""
 		view.AccessInstructions = ""
 	}
-	data := dashboardData{Title: view.Name, Principal: p, Property: &view}
+	data := dashboardData{Title: view.Name, Principal: p, Property: &view, Message: savedMessage(r.URL.Query().Get("saved"))}
 	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
 		data.KnowledgeItems = bundle.Items
 		var items []structFields
@@ -225,7 +248,7 @@ func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertySavedURL(id, "knowledge"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +280,7 @@ func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertySavedURL(id, "sop"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request) {
@@ -288,7 +311,7 @@ func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	// No linked integration: leave existing knowledge untouched.
-	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertySavedURL(id, "import"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
@@ -385,7 +408,7 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	} else if s.audit != nil {
 		_ = s.audit.Record(r.Context(), p.TenantID, &p.UserID, "property.access.update", id.String(), metadata)
 	}
-	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertySavedURL(id, "access"), "", dashboardData{Title: "Properties", Principal: p})
 }
 
 // maxPreCheckinWindowHours caps the window at 30 days, far below any
@@ -433,5 +456,5 @@ func (s *Server) propertyAutopilot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+	s.postSuccess(w, r, propertySavedURL(id, "autopilot"), "", dashboardData{Title: "Properties", Principal: p})
 }

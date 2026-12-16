@@ -15,11 +15,21 @@ import (
 )
 
 type reservationView struct {
-	ID         uuid.UUID
-	PropertyID uuid.UUID
-	Status     string
-	CheckIn    *time.Time
-	CheckOut   *time.Time
+	ID           uuid.UUID
+	PropertyID   uuid.UUID
+	Status       string
+	CheckIn      *time.Time
+	CheckOut     *time.Time
+	GuestName    string
+	PropertyName string
+}
+
+// CheckInLabel formats check-in for select labels without a template func.
+func (v reservationView) CheckInLabel() string {
+	if v.CheckIn == nil {
+		return ""
+	}
+	return v.CheckIn.Format("2006-01-02 15:04")
 }
 
 func (s *Server) listReservations(ctx context.Context, tenantID uuid.UUID) ([]reservationView, error) {
@@ -28,16 +38,22 @@ func (s *Server) listReservations(ctx context.Context, tenantID uuid.UUID) ([]re
 	}
 	var out []reservationView
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		// Joins stay inside the tenant transaction (RLS plus explicit
+		// tenant_id equality) so names cannot leak across tenants.
 		rows, err := tx.Query(ctx, `
-			SELECT id, property_id, status, check_in, check_out
-			FROM reservations ORDER BY check_in DESC NULLS LAST LIMIT 50`)
+			SELECT r.id, r.property_id, r.status, r.check_in, r.check_out,
+			       COALESCE(p.name, ''), COALESCE(g.name, '')
+			FROM reservations r
+			LEFT JOIN properties p ON p.tenant_id = r.tenant_id AND p.id = r.property_id
+			LEFT JOIN guests g ON g.tenant_id = r.tenant_id AND g.id = r.guest_id
+			ORDER BY r.check_in DESC NULLS LAST LIMIT 50`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var v reservationView
-			if err := rows.Scan(&v.ID, &v.PropertyID, &v.Status, &v.CheckIn, &v.CheckOut); err != nil {
+			if err := rows.Scan(&v.ID, &v.PropertyID, &v.Status, &v.CheckIn, &v.CheckOut, &v.PropertyName, &v.GuestName); err != nil {
 				return err
 			}
 			out = append(out, v)
@@ -81,6 +97,10 @@ func (s *Server) sandboxRun(w http.ResponseWriter, r *http.Request) {
 	message := strings.TrimSpace(r.FormValue("message"))
 	if message == "" {
 		message = strings.TrimSpace(r.FormValue("guest_message"))
+	}
+	if message == "" {
+		http.Error(w, "guest message is required", http.StatusBadRequest)
+		return
 	}
 	lang := validLanguage(r.FormValue("language"))
 	tone := strings.TrimSpace(r.FormValue("host_tone"))

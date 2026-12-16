@@ -375,15 +375,20 @@ func (m *mockAudit) ListAudit(context.Context, uuid.UUID, int) ([]workflow.Audit
 	}}, nil
 }
 
-type mockInbox struct{}
+type mockInbox struct {
+	failNotFound bool
+}
 
-func (mockInbox) ListConversations(context.Context, uuid.UUID) ([]workflow.ConversationSummary, error) {
+func (m *mockInbox) ListConversations(context.Context, uuid.UUID) ([]workflow.ConversationSummary, error) {
 	return []workflow.ConversationSummary{{
 		ID: testConvID, PropertyName: "Test Villa", GuestName: "Alex Guest", Status: "open",
 		LastMessage: "What time is check-in?", PendingDrafts: 1, OpenActionItems: 1,
 	}}, nil
 }
-func (mockInbox) GetConversation(context.Context, uuid.UUID, uuid.UUID) (workflow.ConversationDetail, error) {
+func (m *mockInbox) GetConversation(context.Context, uuid.UUID, uuid.UUID) (workflow.ConversationDetail, error) {
+	if m != nil && m.failNotFound {
+		return workflow.ConversationDetail{}, workflow.ErrNotFound
+	}
 	checkIn := time.Now().Add(24 * time.Hour)
 	checkOut := checkIn.Add(48 * time.Hour)
 	return workflow.ConversationDetail{
@@ -463,6 +468,7 @@ type harness struct {
 	actions   *mockActions
 	autopilot *mockAutopilot
 	audit     *mockAudit
+	inbox     *mockInbox
 }
 
 func newHarness(t *testing.T, mockEnabled bool) *harness {
@@ -470,7 +476,7 @@ func newHarness(t *testing.T, mockEnabled bool) *harness {
 	h := &harness{
 		knowledge: &mockKnowledge{}, sync: &mockSync{}, ai: &mockAI{},
 		messaging: &mockMessaging{}, drafts: &mockDrafts{}, actions: &mockActions{},
-		autopilot: &mockAutopilot{}, audit: &mockAudit{},
+		autopilot: &mockAutopilot{}, audit: &mockAudit{}, inbox: &mockInbox{},
 	}
 	srv, err := web.NewServer(web.Deps{
 		Config:    config.Config{MockPMSEnabled: mockEnabled, PreCheckinDefaultHrs: 24},
@@ -484,7 +490,7 @@ func newHarness(t *testing.T, mockEnabled bool) *harness {
 		Actions:   h.actions,
 		Autopilot: h.autopilot,
 		Audit:     h.audit,
-		Inbox:     mockInbox{},
+		Inbox:     h.inbox,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1060,4 +1066,228 @@ func TestFormBodyLimit(t *testing.T) {
 	if rec.Code == http.StatusSeeOther || h.knowledge.formCalls != 0 {
 		t.Fatalf("oversized form = %d calls=%d, want rejection with no save", rec.Code, h.knowledge.formCalls)
 	}
+}
+
+func TestPropertySaveFlash(t *testing.T) {
+	owner := ownerPrincipal()
+	base := "/properties/" + testPropID.String()
+	cases := []struct {
+		name string
+		path string
+		form url.Values
+		key  string
+		want string
+	}{
+		{"knowledge form", base + "/knowledge/form", url.Values{"quiet_hours": {"22:00-08:00"}}, "knowledge", "Structured knowledge saved."},
+		{"knowledge text", base + "/knowledge/text", url.Values{"free_text": {"SOP text"}}, "sop", "SOP notes saved."},
+		{"knowledge import", base + "/knowledge/import", url.Values{}, "import", "PMS import finished."},
+		{"access", base + "/access", url.Values{"wifi_name": {"Villa"}}, "access", "Access settings saved."},
+		{"autopilot", base + "/autopilot", url.Values{"enabled": {"true"}}, "autopilot", "Autopilot setting saved."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, true)
+			rec := h.do(t, "POST", tc.path, owner, formWithCSRF(tc.form), false, false)
+			wantLoc := base + "?saved=" + tc.key
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != wantLoc {
+				t.Fatalf("POST %s = %d loc=%q, want 303 %q", tc.path, rec.Code, rec.Header().Get("Location"), wantLoc)
+			}
+			rec = h.do(t, "GET", wantLoc, owner, nil, false, false)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.want) {
+				t.Fatalf("follow-up GET %s = %d missing %q body=%s", wantLoc, rec.Code, tc.want, rec.Body.String()[:min(400, len(rec.Body.String()))])
+			}
+		})
+	}
+	t.Run("htmx redirect carries flash", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", base+"/autopilot", owner, formWithCSRF(url.Values{"enabled": {"true"}}), false, true)
+		if rec.Code != http.StatusNoContent || rec.Header().Get("HX-Redirect") != base+"?saved=autopilot" {
+			t.Fatalf("htmx autopilot = %d hx=%q", rec.Code, rec.Header().Get("HX-Redirect"))
+		}
+	})
+	t.Run("unknown flash key is not echoed", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "GET", base+"?saved=notarealkey123", owner, nil, false, false)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET unknown flash = %d", rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "notarealkey123") {
+			t.Fatalf("unknown flash key echoed into page")
+		}
+		if strings.Contains(rec.Body.String(), "Access settings saved.") {
+			t.Fatalf("unknown flash key rendered a confirmation")
+		}
+	})
+}
+
+func TestInboxRefreshMain(t *testing.T) {
+	owner := ownerPrincipal()
+	convPath := "/inbox/" + testConvID.String()
+	draftPath := convPath + "/drafts/" + testDraftID.String()
+
+	t.Run("forms target inbox-main", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "GET", convPath, owner, nil, false, false)
+		body := rec.Body.String()
+		for _, action := range []string{"edit", "approve", "reject"} {
+			want := `hx-post="` + draftPath + "/" + action + `" hx-target="#inbox-main"`
+			if !strings.Contains(body, want) {
+				t.Fatalf("form %s missing %q", action, want)
+			}
+		}
+		if want := `hx-post="` + convPath + `/simulate" hx-target="#inbox-main"`; !strings.Contains(body, want) {
+			t.Fatalf("simulate form missing %q", want)
+		}
+		if !strings.Contains(body, "AI draft generation runs in the background") {
+			t.Fatalf("simulate card missing async note")
+		}
+	})
+
+	htmxPost := func(t *testing.T, path string, form url.Values) string {
+		t.Helper()
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", path, owner, formWithCSRF(form), false, true)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s htmx = %d body=%s", path, rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		}
+		return rec.Body.String()
+	}
+	for name, tc := range map[string]struct {
+		path string
+		form url.Values
+	}{
+		"edit":     {draftPath + "/edit", url.Values{"body": {"Edited reply"}}},
+		"approve":  {draftPath + "/approve", url.Values{}},
+		"reject":   {draftPath + "/reject", url.Values{}},
+		"simulate": {convPath + "/simulate", url.Values{"message": {"Hola"}, "language": {"es"}}},
+	} {
+		t.Run(name+" htmx refreshes inbox_main", func(t *testing.T) {
+			body := htmxPost(t, tc.path, tc.form)
+			if !strings.Contains(body, `id="inbox-main"`) || !strings.Contains(body, `id="conversation-list"`) {
+				t.Fatalf("%s htmx response missing refreshed main/list", name)
+			}
+		})
+	}
+
+	t.Run("simulate htmx offers queued refresh", func(t *testing.T) {
+		body := htmxPost(t, convPath+"/simulate", url.Values{"message": {"Hola"}})
+		if !strings.Contains(body, "Draft generation queued") || !strings.Contains(body, `hx-trigger="load delay:8s"`) || !strings.Contains(body, `hx-target="#inbox-main"`) {
+			t.Fatalf("simulate htmx missing queued poll affordance")
+		}
+	})
+
+	t.Run("detail htmx honors inbox-main target", func(t *testing.T) {
+		h := newHarness(t, true)
+		req := httptest.NewRequest("GET", convPath, nil)
+		req = req.WithContext(web.WithPrincipal(req.Context(), owner))
+		req.Header.Set("HX-Request", "true")
+		req.Header.Set("HX-Target", "inbox-main")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="conversation-list"`) {
+			t.Fatalf("detail inbox-main htmx = %d missing list", rec.Code)
+		}
+		rec = h.do(t, "GET", convPath, owner, nil, false, true)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `id="conversation-list"`) {
+			t.Fatalf("detail thread htmx = %d, want thread only", rec.Code)
+		}
+	})
+}
+
+func TestInboxDetailNotFound(t *testing.T) {
+	owner := ownerPrincipal()
+	missing := "/inbox/12121212-1212-4121-8121-121212121212"
+
+	t.Run("non-htmx returns 404", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.inbox.failNotFound = true
+		rec := h.do(t, "GET", missing, owner, nil, false, false)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET missing = %d body=%s", rec.Code, rec.Body.String()[:min(200, len(rec.Body.String()))])
+		}
+	})
+
+	t.Run("htmx keeps error UI with 200", func(t *testing.T) {
+		h := newHarness(t, true)
+		h.inbox.failNotFound = true
+		rec := h.do(t, "GET", missing, owner, nil, false, true)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Conversation is unavailable right now.") {
+			t.Fatalf("HTMX missing = %d body=%s", rec.Code, rec.Body.String()[:min(300, len(rec.Body.String()))])
+		}
+	})
+}
+
+func TestSandboxEmptyMessage(t *testing.T) {
+	owner := ownerPrincipal()
+	for name, form := range map[string]url.Values{
+		"whitespace message":       {"message": {"   "}},
+		"whitespace guest_message": {"guest_message": {" \t "}},
+		"missing message":          {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, true)
+			rec := h.do(t, "POST", "/sandbox/run", owner, formWithCSRF(form), false, false)
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "guest message is required") {
+				t.Fatalf("empty sandbox = %d body=%s", rec.Code, rec.Body.String())
+			}
+			if h.ai.runs != 0 {
+				t.Fatalf("AI ran %d times on empty message, want 0", h.ai.runs)
+			}
+		})
+	}
+	t.Run("htmx whitespace rejected", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "POST", "/sandbox/run", owner, formWithCSRF(url.Values{"message": {"  "}}), false, true)
+		if rec.Code != http.StatusBadRequest || h.ai.runs != 0 {
+			t.Fatalf("htmx empty sandbox = %d runs=%d", rec.Code, h.ai.runs)
+		}
+	})
+}
+
+func TestPropertyAccessUIByRole(t *testing.T) {
+	owner := ownerPrincipal()
+	manager := ownerPrincipal()
+	manager.Role = "manager"
+	agent := agentPrincipal()
+	base := "/properties/" + testPropID.String()
+
+	for name, p := range map[string]*web.Principal{"owner": owner, "manager": manager} {
+		t.Run(name+" sees access form with blank password", func(t *testing.T) {
+			h := newHarness(t, true)
+			rec := h.do(t, "GET", base, p, nil, false, false)
+			body := rec.Body.String()
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", name, rec.Code)
+			}
+			if !strings.Contains(body, `name="wifi_password"`) || !strings.Contains(body, "Leave blank to keep the current password.") {
+				t.Fatalf("%s missing wifi password field or hint", name)
+			}
+			if !strings.Contains(body, `id="wifi_password" name="wifi_password" type="password" autocomplete="off" placeholder="Leave blank to keep current password"`) {
+				t.Fatalf("%s wifi password input is not blank/no-value", name)
+			}
+			if !strings.Contains(body, `name="door_code"`) {
+				t.Fatalf("%s missing door code field", name)
+			}
+		})
+	}
+
+	t.Run("agent sees restricted messaging without credential form", func(t *testing.T) {
+		h := newHarness(t, true)
+		rec := h.do(t, "GET", base, agent, nil, false, false)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("agent GET = %d", rec.Code)
+		}
+		if !strings.Contains(body, "Access credentials are restricted to owners and managers.") {
+			t.Fatalf("agent missing restricted messaging")
+		}
+		for _, banned := range []string{`name="wifi_password"`, `name="wifi_name"`, `name="door_code"`, `name="access_instructions"`, `action="` + base + `/access"`} {
+			if strings.Contains(body, banned) {
+				t.Fatalf("agent page contains credential form element %q", banned)
+			}
+		}
+		if !strings.Contains(body, "Check-in time") {
+			t.Fatalf("agent missing read-only check-in info")
+		}
+	})
 }
