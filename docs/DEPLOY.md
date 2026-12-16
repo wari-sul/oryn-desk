@@ -230,10 +230,14 @@ sends an escalation webhook and checks the action item, runs the sandbox eval
 and requires no failing cases, logs out, and verifies the authenticated pages
 redirect afterwards. It requires `MOCK_PMS_ENABLED=true` on the target.
 
-Staging deploy record (2026-12-15): Coolify project ORYN, service `oryn-desk`
-(`ckbpvhp8pqm6d2l98msmvzdk`), domain `https://oryn-desk.orpheusai.app`, image
-`ghcr.io/wari-sul/oryn-desk:sha-41ad03c`. The daily 02:00 UTC Coolify volume
-backup schedule is enabled on `postgres-data` (7 days, 7 copies local).
+Staging deploy record (updated 2026-12-16): Coolify project ORYN, service
+`oryn-desk` (`ckbpvhp8pqm6d2l98msmvzdk`), domain
+`https://oryn-desk.orpheusai.app`, image
+`ghcr.io/wari-sul/oryn-desk:sha-f80cbde`. Provider settings on staging:
+`LLM_BASE_URL=https://api.deepseek.com`, `LLM_MODEL=deepseek-flash`,
+`LLM_THINKING=enabled`, `LLM_REASONING_EFFORT=high`. The daily 02:00 UTC
+Coolify volume backup schedule is enabled on `postgres-data` (7 days, 7
+copies local).
 
 ## Troubleshooting
 
