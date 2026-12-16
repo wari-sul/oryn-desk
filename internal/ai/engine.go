@@ -245,11 +245,11 @@ func joinReply(earlier []string, final string) string {
 }
 
 var (
-	leadingDash = regexp.MustCompile(`(?m)^[ \t]*[—–][ \t]*`)
-	midDash     = regexp.MustCompile(`[ \t]*—[ \t]*|[ \t]+–[ \t]+`)
+	leadingDash = regexp.MustCompile(`(?m)^[ \t]*[\x{2014}\x{2013}][ \t]*`)
+	midDash     = regexp.MustCompile(`[ \t]*\x{2014}[ \t]*|[ \t]+\x{2013}[ \t]+`)
 )
 
-// stripDashes removes em dashes the model writes despite the prompt. Ranges like 16–19 stay.
+// stripDashes removes em dashes the model writes despite the prompt. Number ranges keep their dash.
 func stripDashes(s string) string {
 	return midDash.ReplaceAllString(leadingDash.ReplaceAllString(s, "- "), ", ")
 }

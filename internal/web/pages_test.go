@@ -332,7 +332,7 @@ type mockActions struct {
 
 func (m *mockActions) ListActionItems(_ context.Context, _ uuid.UUID, openOnly bool) ([]workflow.ActionItemView, error) {
 	items := []workflow.ActionItemView{{
-		ID: testActionID, PropertyName: "Test Villa", Kind: "damage", Title: "Check bathroom damage",
+		ID: testActionID, ConversationID: &testConvID, PropertyName: "Test Villa", Kind: "damage", Title: "Check bathroom damage",
 		Details: "Guest reported damage", Priority: "high", Status: "open", CreatedAt: time.Now(),
 	}}
 	if !openOnly {
@@ -1462,5 +1462,13 @@ func TestSimulatorGateDisabled(t *testing.T) {
 	rec = htmx.do(t, "POST", "/inbox/"+testConvID.String()+"/simulate", owner, formWithCSRF(url.Values{"message": {"Hola"}}), false, true)
 	if rec.Code != http.StatusNotFound || htmx.messaging.simCalls != 0 {
 		t.Fatalf("htmx simulate with mock disabled = %d calls=%d, want 404/0", rec.Code, htmx.messaging.simCalls)
+	}
+}
+
+func TestActionItemsLinkToConversation(t *testing.T) {
+	h := newHarness(t, true)
+	rec := h.do(t, "GET", "/action-items", ownerPrincipal(), nil, false, false)
+	if !strings.Contains(rec.Body.String(), `href="/inbox/`) || !strings.Contains(rec.Body.String(), "Open chat") {
+		t.Fatalf("action items have no link to the conversation:\n%s", rec.Body.String())
 	}
 }

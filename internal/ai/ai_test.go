@@ -737,7 +737,7 @@ type dashProvider struct{ system string }
 
 func (p *dashProvider) Complete(_ context.Context, req CompletionRequest) (CompletionResponse, error) {
 	p.system = req.Messages[0].Content
-	return CompletionResponse{Content: "Sure — the tub is on—always. Stay Dec 16–19 – enjoy.\n— Your host"}, nil
+	return CompletionResponse{Content: "Sure \u2014 the tub is on\u2014always. Stay Dec 16\u201319 \u2013 enjoy.\n\u2014 Your host"}, nil
 }
 
 func TestEngineReplyLanguageAndDashes(t *testing.T) {
@@ -753,7 +753,7 @@ func TestEngineReplyLanguageAndDashes(t *testing.T) {
 	if !strings.Contains(provider.system, "Guest language: en\nReply only in English") {
 		t.Fatalf("english-only prompt missing:\n%s", provider.system)
 	}
-	if strings.Contains(res.DraftBody, "—") || !strings.Contains(res.DraftBody, "Sure, the tub is on, always.") || !strings.Contains(res.DraftBody, "16–19, enjoy.\n- Your host") {
+	if strings.Contains(res.DraftBody, "\u2014") || !strings.Contains(res.DraftBody, "Sure, the tub is on, always.") || !strings.Contains(res.DraftBody, "16\u201319, enjoy.\n- Your host") {
 		t.Fatalf("dashes = %q", res.DraftBody)
 	}
 }

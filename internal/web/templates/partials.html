@@ -243,17 +243,19 @@
   </div>
   <div class="table-responsive">
   <table class="table card-table table-vcenter">
-    <thead><tr><th>Title</th><th>Property</th><th>Kind</th><th>Priority</th><th>Status</th><th>Created</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
+    <thead><tr><th>Title</th><th class="d-none d-md-table-cell">Property</th><th class="d-none d-md-table-cell">Kind</th><th class="d-none d-md-table-cell">Priority</th><th class="d-none d-md-table-cell">Status</th><th class="d-none d-md-table-cell">Created</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
     <tbody>
     {{range .Actions}}
     <tr id="item-{{.ID}}">
-      <td><strong>{{.Title}}</strong>{{if .Details}}<div class="text-secondary small">{{.Details}}</div>{{end}}</td>
-      <td class="text-secondary">{{if .PropertyName}}{{.PropertyName}}{{else}}-{{end}}</td>
-      <td><span class="badge bg-secondary-lt">{{humanize .Kind}}</span></td>
-      <td><span class="badge {{priorityBadgeClass .Priority}}">{{humanize .Priority}}</span></td>
-      <td><span class="badge {{statusBadgeClass .Status}}">{{humanize .Status}}</span></td>
-      <td class="text-secondary text-nowrap">{{actionTime . $.ActionTimezones}}</td>
-      <td class="text-end">
+      <td>{{if .ConversationID}}<a class="text-reset fw-bold" href="/inbox/{{.ConversationID}}">{{.Title}}</a>{{else}}<strong>{{.Title}}</strong>{{end}}{{if .GuestName}}<div class="small">{{.GuestName}}{{if .Channel}} · {{channelLabel .Channel}}{{end}}</div>{{end}}{{if .Details}}<div class="text-secondary small">{{.Details}}</div>{{end}}</td>
+      <td class="text-secondary d-none d-md-table-cell">{{if .PropertyName}}{{.PropertyName}}{{else}}-{{end}}</td>
+      <td class="d-none d-md-table-cell"><span class="badge bg-secondary-lt">{{humanize .Kind}}</span></td>
+      <td class="d-none d-md-table-cell"><span class="badge {{priorityBadgeClass .Priority}}">{{humanize .Priority}}</span></td>
+      <td class="d-none d-md-table-cell"><span class="badge {{statusBadgeClass .Status}}">{{humanize .Status}}</span></td>
+      <td class="text-secondary text-nowrap d-none d-md-table-cell">{{actionTime . $.ActionTimezones}}</td>
+      <td>
+        <div class="d-flex flex-column flex-md-row gap-2 justify-content-end align-items-stretch align-items-md-center">
+        {{if .ConversationID}}<a class="btn btn-sm btn-primary text-nowrap" href="/inbox/{{.ConversationID}}">Open chat</a>{{end}}
         {{if eq .Status "done"}}
         <form method="post" action="/action-items/{{.ID}}/reopen" hx-post="/action-items/{{.ID}}/reopen" hx-target="#action-items-table" hx-swap="outerHTML" class="m-0">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -264,9 +266,10 @@
         <form method="post" action="/action-items/{{.ID}}/resolve" hx-post="/action-items/{{.ID}}/resolve" hx-target="#action-items-table" hx-swap="outerHTML" class="m-0">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
           <input type="hidden" name="filter" value="{{$.Filter}}">
-          <button class="btn btn-sm btn-success" type="submit">Resolve</button>
+          <button class="btn btn-sm btn-outline-success" type="submit">Resolve</button>
         </form>
         {{end}}
+        </div>
       </td>
     </tr>
     {{else}}
