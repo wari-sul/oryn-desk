@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,6 +38,9 @@ type Server struct {
 	inbox     workflow.InboxService
 	tmpl      map[string]*template.Template
 	handler   http.Handler
+
+	loginLimiter *loginLimiter
+	loginSem     chan struct{}
 }
 
 // Deps carries the server dependencies. Optional services default to stubs.
@@ -104,6 +108,8 @@ func NewServer(d Deps) (*Server, error) {
 		pms: d.PMS, knowledge: d.Knowledge, sync: d.Sync, ai: d.AI,
 		messaging: d.Messaging, drafts: d.Drafts, actions: d.Actions,
 		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, tmpl: tmpl,
+		loginLimiter: newLoginLimiter(),
+		loginSem:     make(chan struct{}, loginSemaphoreSize),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -138,11 +144,24 @@ func (s *Server) MetricsServer(addr string) *http.Server {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", s.registry.Handler())
 	mux.HandleFunc("GET /healthz", s.healthz)
-	return &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	return &http.Server{
+		Addr: addr, Handler: mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       time.Minute,
+	}
 }
 
 func (s *Server) Serve(ctx context.Context, addr string) error {
-	srv := &http.Server{Addr: addr, Handler: s.handler, ReadHeaderTimeout: 10 * time.Second}
+	// WriteTimeout stays generous so sandbox eval turns can finish.
+	srv := &http.Server{
+		Addr: addr, Handler: s.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	select {
@@ -166,6 +185,11 @@ const contentSecurityPolicyHeader = "default-src 'self'; script-src 'self' 'unsa
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
+		// Dynamic and authenticated responses must never be stored by
+		// shared caches. Static assets keep normal caching behavior.
+		if !strings.HasPrefix(r.URL.Path, "/static/") {
+			h.Set("Cache-Control", "no-store")
+		}
 		h.Set("Content-Security-Policy", contentSecurityPolicyHeader)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
@@ -213,15 +237,41 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loginSubmit(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
 	if err := r.ParseForm(); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	p, token, err := s.auth.Login(r.Context(), r.FormValue("email"), r.FormValue("password"))
+	email := r.FormValue("email")
+	ip := clientIP(r)
+	if !s.loginLimiter.allow(ip, email) {
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+		return
+	}
+	if !s.tryAcquireLoginSlot() {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "too many attempts", http.StatusServiceUnavailable)
+		return
+	}
+	defer s.releaseLoginSlot()
+	p, token, err := s.auth.Login(r.Context(), email, r.FormValue("password"))
 	if err != nil {
+		if errors.Is(err, ErrLoginBusy) {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "too many attempts", http.StatusServiceUnavailable)
+			return
+		}
+		s.loginLimiter.recordFailure(ip, email)
 		s.render(w, r, "login.html", pageData{Title: "Sign in", Message: "Invalid email or password."})
 		return
 	}
+	s.loginLimiter.recordSuccess(email)
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/",
 		HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode,

@@ -127,6 +127,22 @@ func (s *Server) inboxSimulate(w http.ResponseWriter, r *http.Request) {
 	s.postSuccess(w, r, "/inbox/"+id.String(), "inbox_thread", data)
 }
 
+// requireDraftInConversation fails closed unless draftID belongs to convID.
+func (s *Server) requireDraftInConversation(w http.ResponseWriter, r *http.Request, p *Principal, convID, draftID uuid.UUID) bool {
+	drafts, err := s.drafts.ListDrafts(r.Context(), p.TenantID, convID)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return false
+	}
+	for _, d := range drafts {
+		if d.ID == draftID {
+			return true
+		}
+	}
+	http.Error(w, "not found", http.StatusNotFound)
+	return false
+}
+
 func (s *Server) inboxDraftEdit(w http.ResponseWriter, r *http.Request) {
 	p := s.requirePrincipal(w, r)
 	if p == nil {
@@ -138,6 +154,9 @@ func (s *Server) inboxDraftEdit(w http.ResponseWriter, r *http.Request) {
 	}
 	draftID, ok := parsePathUUID(w, r, "draftID")
 	if !ok {
+		return
+	}
+	if !s.requireDraftInConversation(w, r, p, id, draftID) {
 		return
 	}
 	if err := r.ParseForm(); err != nil {
@@ -169,6 +188,9 @@ func (s *Server) inboxDraftApprove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.requireDraftInConversation(w, r, p, id, draftID) {
+		return
+	}
 	if err := s.drafts.ApproveAndEnqueueSend(r.Context(), p.TenantID, draftID, p.UserID); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -188,6 +210,9 @@ func (s *Server) inboxDraftReject(w http.ResponseWriter, r *http.Request) {
 	}
 	draftID, ok := parsePathUUID(w, r, "draftID")
 	if !ok {
+		return
+	}
+	if !s.requireDraftInConversation(w, r, p, id, draftID) {
 		return
 	}
 	if err := s.drafts.RejectDraft(r.Context(), p.TenantID, draftID, p.UserID); err != nil {

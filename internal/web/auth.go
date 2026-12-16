@@ -39,13 +39,29 @@ type TenantMember struct {
 type DBAuthService struct {
 	pool *pgxpool.Pool
 	ttl  time.Duration
+	// sem bounds concurrent Argon2id verifications, each costing ~64 MiB.
+	sem chan struct{}
 }
 
 func NewDBAuthService(pool *pgxpool.Pool, ttl time.Duration) *DBAuthService {
 	if ttl <= 0 {
 		ttl = 7 * 24 * time.Hour
 	}
-	return &DBAuthService{pool: pool, ttl: ttl}
+	return &DBAuthService{pool: pool, ttl: ttl, sem: make(chan struct{}, argonSemaphoreSize)}
+}
+
+// verifyPassword runs VerifyPassword under the concurrency bound. When
+// saturated it fails fast with ErrLoginBusy instead of allocating more.
+func (s *DBAuthService) verifyPassword(password, encodedHash string) (bool, error) {
+	if s != nil && s.sem != nil {
+		select {
+		case s.sem <- struct{}{}:
+			defer func() { <-s.sem }()
+		default:
+			return false, ErrLoginBusy
+		}
+	}
+	return VerifyPassword(password, encodedHash)
 }
 
 // SessionTTL returns the configured session lifetime.
@@ -97,14 +113,16 @@ func (s *DBAuthService) Login(ctx context.Context, email, password string) (*Pri
 		Scan(&userID, &userEmail, &name, &passwordHash, &isAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if h := dummyPasswordHash(); h != "" {
-			_, _ = VerifyPassword(password, h)
+			if _, verr := s.verifyPassword(password, h); errors.Is(verr, ErrLoginBusy) {
+				return nil, "", verr
+			}
 		}
 		return nil, "", ErrInvalidCredentials
 	}
 	if err != nil {
 		return nil, "", fmt.Errorf("web: lookup user: %w", err)
 	}
-	ok, err := VerifyPassword(password, passwordHash)
+	ok, err := s.verifyPassword(password, passwordHash)
 	if err != nil {
 		return nil, "", fmt.Errorf("web: verify password: %w", err)
 	}

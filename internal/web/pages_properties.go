@@ -155,7 +155,17 @@ func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	data := dashboardData{Title: prop.Name, Principal: p, Property: prop}
+	// Copy before redacting so the stored view is never mutated. Agents
+	// never see credential fields. The Wi-Fi password is never echoed
+	// into GET HTML for any role: blank on submit preserves it.
+	view := *prop
+	view.WifiPassword = ""
+	if p.Role != "owner" && p.Role != "manager" {
+		view.DoorCode = ""
+		view.WifiName = ""
+		view.AccessInstructions = ""
+	}
+	data := dashboardData{Title: view.Name, Principal: p, Property: &view}
 	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
 		data.KnowledgeItems = bundle.Items
 		var items []structFields
@@ -186,14 +196,27 @@ func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	fields := map[string]string{
-		"quiet_hours":    strings.TrimSpace(r.FormValue("quiet_hours")),
-		"parking":        strings.TrimSpace(r.FormValue("parking")),
-		"pets":           strings.TrimSpace(r.FormValue("pets")),
-		"check_in_notes": strings.TrimSpace(r.FormValue("check_in_notes")),
-		"amenities":      strings.TrimSpace(r.FormValue("amenities")),
+	// Start from the existing form JSON so keys the template does not
+	// submit (for example trash or early_checkin) survive a save.
+	merged := map[string]any{}
+	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
+		for _, item := range bundle.Items {
+			if item.Source != "form" || len(item.Fields) == 0 {
+				continue
+			}
+			var existing map[string]any
+			if json.Unmarshal(item.Fields, &existing) == nil {
+				merged = existing
+			}
+			break
+		}
 	}
-	raw, _ := json.Marshal(fields)
+	for _, key := range []string{"quiet_hours", "parking", "pets", "check_in_notes", "amenities"} {
+		if _, present := r.PostForm[key]; present {
+			merged[key] = strings.TrimSpace(r.FormValue(key))
+		}
+	}
+	raw, _ := json.Marshal(merged)
 	title := strings.TrimSpace(r.FormValue("title"))
 	if title == "" {
 		title = "Property knowledge"
@@ -225,6 +248,10 @@ func (s *Server) propertyKnowledgeText(w http.ResponseWriter, r *http.Request) {
 	if text == "" {
 		text = strings.TrimSpace(r.FormValue("body"))
 	}
+	if text == "" {
+		http.Error(w, "free_text is required", http.StatusBadRequest)
+		return
+	}
 	title := strings.TrimSpace(r.FormValue("title"))
 	if err := s.knowledge.UpsertFreeText(r.Context(), p.TenantID, id, text, title); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
@@ -242,11 +269,25 @@ func (s *Server) propertyKnowledgeImport(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	raw := json.RawMessage(`{"source":"pms_import"}`)
-	if err := s.knowledge.ImportFromPMS(r.Context(), p.TenantID, id, raw); err != nil {
+	// A real import is a PMS sync for the property integration, which
+	// upserts genuine pms_import knowledge. Never overwrite knowledge
+	// with a placeholder payload.
+	prop, err := s.getProperty(r.Context(), p.TenantID, id)
+	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	if prop == nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if prop.IntegrationID != nil && s.sync != nil {
+		if _, err := s.sync.SyncIntegration(r.Context(), p.TenantID, *prop.IntegrationID); err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+	}
+	// No linked integration: leave existing knowledge untouched.
 	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
 }
 
@@ -266,19 +307,50 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 	hours := int64(-1)
 	if v := strings.TrimSpace(r.FormValue("pre_checkin_window_hours")); v != "" {
 		n, err := strconv.ParseInt(v, 10, 32)
-		if err != nil || n < 0 {
-			http.Error(w, "pre_checkin_window_hours must be a non-negative integer", http.StatusBadRequest)
+		if err != nil || n < 0 || n > maxPreCheckinWindowHours {
+			http.Error(w, "pre_checkin_window_hours must be an integer between 0 and 720", http.StatusBadRequest)
 			return
 		}
 		hours = n
 	}
+	checkInTime := strings.TrimSpace(r.FormValue("check_in_time"))
+	if checkInTime != "" && !validClockTime(checkInTime) {
+		http.Error(w, "check_in_time must be HH:MM", http.StatusBadRequest)
+		return
+	}
+	checkOutTime := strings.TrimSpace(r.FormValue("check_out_time"))
+	if checkOutTime != "" && !validClockTime(checkOutTime) {
+		http.Error(w, "check_out_time must be HH:MM", http.StatusBadRequest)
+		return
+	}
+	// Audit metadata records which fields were submitted, never values.
+	changed := []string{}
+	for _, f := range []struct{ name, value string }{
+		{"wifi_name", r.FormValue("wifi_name")},
+		{"wifi_password", r.FormValue("wifi_password")},
+		{"door_code", r.FormValue("door_code")},
+		{"access_instructions", r.FormValue("access_instructions")},
+		{"check_in_time", checkInTime},
+		{"check_out_time", checkOutTime},
+	} {
+		if strings.TrimSpace(f.value) != "" {
+			changed = append(changed, f.name)
+		}
+	}
+	if hours >= 0 {
+		changed = append(changed, "pre_checkin_window_hours")
+	}
+	metadata, _ := json.Marshal(map[string]any{"changed_fields": changed})
+
 	if s.pool != nil {
 		notFound := false
 		err := store.WithTenantTx(r.Context(), s.pool, p.TenantID, func(tx pgx.Tx) error {
+			// Blank wifi_password preserves the stored value: GET pages
+			// never echo it, so the field normally arrives blank.
 			tag, err := tx.Exec(r.Context(), `
 				UPDATE properties SET
 					wifi_name = $1,
-					wifi_password = $2,
+					wifi_password = CASE WHEN $2 = '' THEN wifi_password ELSE $2 END,
 					door_code = $3,
 					access_instructions = $4,
 					pre_checkin_window_hours = CASE WHEN $5 < 0 THEN pre_checkin_window_hours ELSE $5::int END,
@@ -288,11 +360,18 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 				WHERE id = $8`,
 				r.FormValue("wifi_name"), r.FormValue("wifi_password"),
 				r.FormValue("door_code"), r.FormValue("access_instructions"),
-				hours, strings.TrimSpace(r.FormValue("check_in_time")),
-				strings.TrimSpace(r.FormValue("check_out_time")), id)
-			if err == nil && tag.RowsAffected() == 0 {
-				notFound = true
+				hours, checkInTime, checkOutTime, id)
+			if err != nil {
+				return err
 			}
+			if tag.RowsAffected() == 0 {
+				notFound = true
+				return nil
+			}
+			_, err = tx.Exec(r.Context(), `
+				INSERT INTO audit_log (tenant_id, actor_user_id, action, target, metadata)
+				VALUES ($1, $2, 'property.access.update', $3, $4)`,
+				p.TenantID, p.UserID, id.String(), metadata)
 			return err
 		})
 		if err != nil {
@@ -303,8 +382,23 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+	} else if s.audit != nil {
+		_ = s.audit.Record(r.Context(), p.TenantID, &p.UserID, "property.access.update", id.String(), metadata)
 	}
 	s.postSuccess(w, r, "/properties/"+id.String(), "", dashboardData{Title: "Properties", Principal: p})
+}
+
+// maxPreCheckinWindowHours caps the window at 30 days, far below any
+// time.Duration overflow risk when converted to a duration.
+const maxPreCheckinWindowHours = 720
+
+func validClockTime(v string) bool {
+	if len(v) != 5 || v[2] != ':' {
+		return false
+	}
+	hour, err1 := strconv.Atoi(v[:2])
+	minute, err2 := strconv.Atoi(v[3:])
+	return err1 == nil && err2 == nil && hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59
 }
 
 func parseBoolValue(v string) bool {
