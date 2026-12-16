@@ -304,6 +304,7 @@
       <div class="datagrid-item"><div class="datagrid-title">Tokens</div><div class="datagrid-content">{{.Sandbox.PromptTokens}} prompt / {{.Sandbox.CompletionTokens}} completion</div></div>
       <div class="datagrid-item"><div class="datagrid-title">Guardrail</div><div class="datagrid-content">{{if .Sandbox.Guardrail.Allowed}}<span class="badge bg-success-lt">Allowed</span>{{else}}<span class="badge bg-danger-lt">Blocked</span>{{end}} {{.Sandbox.Guardrail.Reason}}</div></div>
       {{if .Sandbox.Guardrail.Violations}}<div class="datagrid-item"><div class="datagrid-title">Violations</div><div class="datagrid-content"><ul class="mb-0 ps-3">{{range .Sandbox.Guardrail.Violations}}<li>{{.}}</li>{{end}}</ul></div></div>{{end}}
+      <div class="datagrid-item"><div class="datagrid-title">Follow-up for you</div><div class="datagrid-content">{{with followUps .Sandbox.ToolCalls}}<ul class="mb-1 ps-3">{{range .}}<li>{{.}}</li>{{end}}</ul><span class="text-secondary small">Not saved in Sandbox. In a real chat this goes to Action Items.</span>{{else}}None{{end}}</div></div>
       <div class="datagrid-item"><div class="datagrid-title">Escalated</div><div class="datagrid-content">{{if .Sandbox.Escalated}}<span class="badge bg-danger-lt">Escalated: {{humanize .Sandbox.EscalationCategory}}</span>{{else}}No{{end}}{{if .Sandbox.Guardrail.Escalated}} <span class="badge bg-warning-lt">Guardrail escalation: {{humanize .Sandbox.Guardrail.EscalationCategory}}</span>{{end}}</div></div>
     </div>
   {{else}}

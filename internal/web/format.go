@@ -1,7 +1,9 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
+	"github.com/wari-sul/oryn-desk/internal/ai"
 	"html/template"
 	"strings"
 	"time"
@@ -26,6 +28,7 @@ func templateFuncMap() template.FuncMap {
 		"actionTime":         actionTime,
 		"channelLabel":       channelLabel,
 		"auditTargetEntry":   auditTargetEntry,
+		"followUps":          followUps,
 	}
 }
 
@@ -301,6 +304,25 @@ func actionTime(item workflow.ActionItemView, zones map[string]string) string {
 	out := fmtTime(item.CreatedAt, zone)
 	if zone == "UTC" || strings.TrimSpace(zone) == "" {
 		return out + " UTC"
+	}
+	return out
+}
+
+// followUps lists the action item titles the AI asked for during a turn.
+func followUps(calls []ai.ToolCall) []string {
+	var out []string
+	for _, c := range calls {
+		if c.Name != "create_action_item" {
+			continue
+		}
+		var args struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(c.Arguments, &args)
+		if args.Title == "" {
+			args.Title = "Follow up with guest"
+		}
+		out = append(out, args.Title)
 	}
 	return out
 }
