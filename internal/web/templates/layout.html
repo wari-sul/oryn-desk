@@ -1,9 +1,14 @@
 {{define "layout.html"}}<!doctype html>
-<html lang="en">
+<html lang="en" data-bs-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="ORYN Desk operations console for guest messaging, properties, action items, and sandbox testing.">
 <title>{{.Title}} - ORYN Desk</title>
+<script>
+try{var okey="oryn-theme";var otheme=localStorage.getItem(okey);if(!otheme){otheme=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-bs-theme",otheme);}catch(e){document.documentElement.setAttribute("data-bs-theme","light");}
+</script>
 <link rel="stylesheet" href="/static/tabler.min.css">
 <link rel="stylesheet" href="/static/icons/tabler-icons.min.css">
 <link rel="stylesheet" href="/static/app.css">
@@ -12,44 +17,60 @@
 </head>
 <body hx-headers:inherited='{"X-CSRF-Token":"{{.CSRFToken}}"}'>
 <div class="page">
-  <aside class="navbar navbar-vertical navbar-expand-lg d-print-none">
+  <aside class="navbar navbar-vertical navbar-expand-lg" aria-label="Primary">
     <div class="container-fluid">
-      <a class="navbar-brand" href="/">ORYN Desk</a>
-      <div class="navbar-nav flex-column w-100">
-        <a class="nav-link" href="/"><i class="ti ti-layout-dashboard"></i><span class="nav-link-title">Dashboard</span></a>
-        <a class="nav-link" href="/inbox"><i class="ti ti-inbox"></i><span class="nav-link-title">Inbox</span></a>
-        <a class="nav-link" href="/properties"><i class="ti ti-building"></i><span class="nav-link-title">Properties</span></a>
-        <a class="nav-link" href="/action-items"><i class="ti ti-list-check"></i><span class="nav-link-title">Action Items</span></a>
-        <a class="nav-link" href="/settings"><i class="ti ti-settings"></i><span class="nav-link-title">Settings</span></a>
-        <a class="nav-link" href="/sandbox"><i class="ti ti-flask"></i><span class="nav-link-title">Sandbox</span></a>
-      </div>
-      {{if .Principal}}
-      <div class="mt-3 w-100 tenant-box">
-        <div class="fw-bold">{{.Principal.TenantName}}</div>
-        <div class="text-muted small">{{.Principal.TenantSlug}}</div>
-        <div class="mt-1"><span class="badge bg-primary">{{.Principal.Role}}</span></div>
-        {{if .Memberships}}
-        <form method="post" action="/switch-tenant" class="mt-2">
-          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
-          <label class="form-label small" for="tenant-switch">Workspace</label>
-          <select class="form-select form-select-sm" id="tenant-switch" name="tenant_id">
-            {{range .Memberships}}<option value="{{.TenantID}}"{{if eq .TenantID $.Principal.TenantID}} selected{{end}}>{{.TenantName}} ({{.TenantSlug}})</option>{{end}}
-          </select>
-          <button class="btn btn-sm btn-outline-primary mt-1" type="submit">Switch workspace</button>
-        </form>
+      <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Toggle navigation">
+        <span class="navbar-toggler-icon"></span>
+      </button>
+      <a class="navbar-brand" href="/" aria-label="ORYN Desk home">
+        <span class="navbar-brand-icon me-2" aria-hidden="true"><i class="ti ti-inbox"></i></span><span>ORYN Desk</span>
+      </a>
+      <div class="collapse navbar-collapse" id="sidebar-menu">
+        <div class="navbar-nav flex-column w-100 pt-lg-3">
+          <a class="nav-link" href="/" data-nav="/"><span class="nav-link-icon d-md-none d-lg-inline-block"><i class="ti ti-layout-dashboard" aria-hidden="true"></i></span><span class="nav-link-title">Dashboard</span></a>
+          <a class="nav-link" href="/inbox" data-nav="/inbox"><span class="nav-link-icon d-md-none d-lg-inline-block"><i class="ti ti-inbox" aria-hidden="true"></i></span><span class="nav-link-title">Inbox</span></a>
+          <a class="nav-link" href="/properties" data-nav="/properties"><span class="nav-link-icon d-md-none d-lg-inline-block"><i class="ti ti-building" aria-hidden="true"></i></span><span class="nav-link-title">Properties</span></a>
+          <a class="nav-link" href="/action-items" data-nav="/action-items"><span class="nav-link-icon d-md-none d-lg-inline-block"><i class="ti ti-list-check" aria-hidden="true"></i></span><span class="nav-link-title">Action Items</span></a>
+          <a class="nav-link" href="/settings" data-nav="/settings"><span class="nav-link-icon d-md-none d-lg-inline-block"><i class="ti ti-settings" aria-hidden="true"></i></span><span class="nav-link-title">Settings</span></a>
+          <a class="nav-link" href="/sandbox" data-nav="/sandbox"><span class="nav-link-icon d-md-none d-lg-inline-block"><i class="ti ti-flask" aria-hidden="true"></i></span><span class="nav-link-title">Sandbox</span></a>
+        </div>
+        {{if .Principal}}
+        <div class="mt-auto w-100 tenant-box">
+          <div class="fw-bold text-truncate">{{.Principal.TenantName}}</div>
+          <div class="text-secondary small text-truncate">{{.Principal.TenantSlug}}</div>
+          <div class="mt-1"><span class="badge bg-primary-lt">{{.Principal.Role}}</span></div>
+          {{if .Memberships}}
+          <form method="post" action="/switch-tenant" class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+            <label class="form-label small" for="tenant-switch">Workspace</label>
+            <select class="form-select form-select-sm" id="tenant-switch" name="tenant_id">
+              {{range .Memberships}}<option value="{{.TenantID}}"{{if eq .TenantID $.Principal.TenantID}} selected{{end}}>{{.TenantName}} ({{.TenantSlug}})</option>{{end}}
+            </select>
+            <button class="btn btn-sm btn-outline-primary mt-2 w-100" type="submit">Switch workspace</button>
+          </form>
+          {{end}}
+        </div>
         {{end}}
       </div>
-      {{end}}
     </div>
   </aside>
   <div class="page-wrapper">
-    <header class="navbar navbar-expand-md d-print-none">
+    <header class="navbar navbar-expand-md d-print-none" aria-label="Top bar">
       <div class="container-xl">
-        <a class="navbar-brand d-md-none" href="/">ORYN Desk</a>
-        <div class="navbar-nav ms-auto align-items-center">
+        <button class="navbar-toggler d-lg-none me-2" type="button" data-bs-toggle="collapse" data-bs-target="#sidebar-menu" aria-controls="sidebar-menu" aria-expanded="false" aria-label="Open navigation">
+          <span class="navbar-toggler-icon"></span>
+        </button>
+        <a class="navbar-brand d-lg-none" href="/">ORYN Desk</a>
+        <div class="navbar-nav ms-auto align-items-center flex-row gap-2">
+          <span id="htmx-loading" class="htmx-loading d-none" aria-hidden="true"><span class="spinner-border spinner-border-sm text-secondary" role="presentation"></span><span class="visually-hidden">Loading</span></span>
+          <button id="theme-toggle" class="btn btn-ghost btn-icon" type="button" aria-label="Toggle dark mode" title="Toggle dark mode" aria-pressed="false">
+            <i class="ti ti-moon hide-theme-dark" aria-hidden="true"></i>
+            <i class="ti ti-sun hide-theme-light" aria-hidden="true"></i>
+            <span class="visually-hidden">Toggle dark mode</span>
+          </button>
           {{if .Principal}}
-          <span class="text-muted me-3 d-none d-md-inline">{{.Principal.Email}}</span>
-          <form method="post" action="/logout">
+          <span class="text-secondary d-none d-md-inline text-truncate" style="max-width: 16rem;">{{.Principal.Email}}</span>
+          <form method="post" action="/logout" class="m-0">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <button class="btn btn-sm btn-ghost" type="submit">Sign out</button>
           </form>
@@ -61,17 +82,18 @@
     </header>
     <div class="page-body">
       <div class="container-xl">
+        <div id="htmx-error" class="alert alert-danger d-none" role="alert" aria-live="assertive"></div>
         {{template "content" .}}
       </div>
     </div>
     <footer class="footer footer-transparent d-print-none">
-      <div class="container-xl text-muted small">ORYN Desk operations console</div>
+      <div class="container-xl text-secondary small">ORYN Desk operations console</div>
     </footer>
   </div>
 </div>
 <script>
-document.addEventListener('htmx:after:request', function () {});
-document.addEventListener('htmx:after:swap', function () {});
+(function(){try{var key="oryn-theme";var btn=document.getElementById("theme-toggle");function current(){return document.documentElement.getAttribute("data-bs-theme")==="dark"?"dark":"light";}function apply(t){document.documentElement.setAttribute("data-bs-theme",t);try{localStorage.setItem(key,t);}catch(e){}if(btn){btn.setAttribute("aria-pressed",t==="dark"?"true":"false");}}if(btn){btn.addEventListener("click",function(){apply(current()==="dark"?"light":"dark");});btn.setAttribute("aria-pressed",current()==="dark"?"true":"false");}try{var mq=window.matchMedia("(prefers-color-scheme: dark)");if(mq.addEventListener){mq.addEventListener("change",function(e){try{if(!localStorage.getItem(key)){apply(e.matches?"dark":"light");}}catch(err){}});}}catch(e){}}catch(e){}})();
+(function(){function errEl(){return document.getElementById("htmx-error");}function loadEl(){return document.getElementById("htmx-loading");}function hideErr(){var el=errEl();if(el){el.classList.add("d-none");el.textContent="";}}function showErr(m){var el=errEl();if(!el){return;}el.textContent=m;el.classList.remove("d-none");}function hideLoad(){var l=loadEl();if(l){l.classList.add("d-none");}}function markNav(){try{var path=window.location.pathname||"/";var links=document.querySelectorAll('[data-nav]');links.forEach(function(a){var base=a.getAttribute("data-nav");var active=base==="/"?(path==="/"):(path===base||path.indexOf(base+"/")===0);if(active){a.classList.add("active");a.setAttribute("aria-current","page");}else{a.classList.remove("active");a.removeAttribute("aria-current");}});}catch(e){}}function markConversation(){try{var path=window.location.pathname||"";var items=document.querySelectorAll('#conversation-list a[href^="/inbox/"]');items.forEach(function(a){var href=a.getAttribute("href");if(href&&path.indexOf(href)===0&&href!=="/inbox"){a.classList.add("active");a.setAttribute("aria-current","page");}else{a.classList.remove("active");a.removeAttribute("aria-current");}});}catch(e){}}markNav();markConversation();document.addEventListener('htmx:beforeRequest', function () {var l=loadEl();if(l){l.classList.remove("d-none");}});document.addEventListener('htmx:responseError', function (e) {hideLoad();try{var xhr=e.detail&&e.detail.xhr;var status=xhr?xhr.status:0;var text="";var ct="";try{ct=(xhr.getResponseHeader("Content-Type")||"").toLowerCase();text=(xhr.responseText||"").trim();}catch(err){}var msg="Request failed ("+status+")";if(text&&text.length<300&&text.indexOf("<")===-1&&(ct.indexOf("text/plain")!==-1||ct.indexOf("text/")===0||ct==="")){msg+=": "+text;}showErr(msg);}catch(err){showErr("Request failed");}});document.addEventListener('htmx:sendError', function () {hideLoad();showErr("Network error: request could not be sent.");});document.addEventListener('htmx:after:request', function (e) {hideLoad();try{if(e.detail&&e.detail.successful){hideErr();}}catch(err){}markNav();markConversation();});document.addEventListener('htmx:after:swap', function () {hideErr();markNav();markConversation();});})();
 </script>
 </body>
 </html>

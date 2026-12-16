@@ -1,7 +1,14 @@
 {{define "inbox.html"}}{{template "layout.html" .}}{{end}}
 {{define "content"}}
-<div class="page-header d-print-none mb-3"><h2 class="page-title">Inbox</h2></div>
-{{if .Error}}<div class="alert alert-warning">{{.Error}}</div>{{end}}
-{{if .Message}}<div class="alert alert-success">{{.Message}}</div>{{end}}
+<div class="page-header d-print-none">
+  <div class="row align-items-center">
+    <div class="col">
+      <div class="page-pretitle">Guest messaging</div>
+      <h2 class="page-title">Inbox</h2>
+    </div>
+  </div>
+</div>
+{{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
+{{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
 {{template "inbox_main" .}}
 {{end}}

@@ -1,42 +1,48 @@
 {{define "dashboard.html"}}{{template "layout.html" .}}{{end}}
 {{define "content"}}
-<div class="page-header d-print-none mb-3">
-  <h2 class="page-title">Dashboard</h2>
+<div class="page-header d-print-none">
+  <div class="row align-items-center">
+    <div class="col">
+      <div class="page-pretitle">Operations console</div>
+      <h2 class="page-title">Dashboard</h2>
+      <div class="text-secondary">Review guest threads, keep properties accurate, and clear follow-ups.</div>
+    </div>
+  </div>
 </div>
-{{if .Message}}<div class="alert alert-info">{{.Message}}</div>{{end}}
+{{if .Message}}<div class="alert alert-info" role="alert"><div class="d-flex"><div><i class="ti ti-info-circle alert-icon" aria-hidden="true"></i></div><div>{{.Message}}</div></div></div>{{end}}
 <div class="row row-deck row-cards">
-  <div class="col-md-4">
+  <div class="col-sm-6 col-md-4">
     <div class="card"><div class="card-body">
-      <h3 class="card-title">Inbox</h3>
-      <p class="text-muted">Review guest threads, edit drafts, and approve sends.</p>
+      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-primary-lt me-2"><i class="ti ti-inbox" aria-hidden="true"></i></span><h3 class="card-title mb-0">Inbox</h3></div>
+      <p class="text-secondary">Review guest threads, edit drafts, and approve sends.</p>
       <a class="btn btn-primary" href="/inbox">Open inbox</a>
     </div></div>
   </div>
-  <div class="col-md-4">
+  <div class="col-sm-6 col-md-4">
     <div class="card"><div class="card-body">
-      <h3 class="card-title">Properties</h3>
-      <p class="text-muted">Knowledge, access details, and per-property autopilot.</p>
+      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-primary-lt me-2"><i class="ti ti-building" aria-hidden="true"></i></span><h3 class="card-title mb-0">Properties</h3></div>
+      <p class="text-secondary">Knowledge, access details, and per-property autopilot.</p>
       <a class="btn btn-primary" href="/properties">View properties</a>
     </div></div>
   </div>
-  <div class="col-md-4">
+  <div class="col-sm-6 col-md-4">
     <div class="card"><div class="card-body">
-      <h3 class="card-title">Action Items</h3>
-      <p class="text-muted">Escalations and host follow-ups that need attention.</p>
+      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-primary-lt me-2"><i class="ti ti-list-check" aria-hidden="true"></i></span><h3 class="card-title mb-0">Action Items</h3></div>
+      <p class="text-secondary">Escalations and host follow-ups that need attention.</p>
       <a class="btn btn-primary" href="/action-items">View action items</a>
     </div></div>
   </div>
-  <div class="col-md-6">
+  <div class="col-sm-6 col-md-6">
     <div class="card"><div class="card-body">
-      <h3 class="card-title">Settings</h3>
-      <p class="text-muted">Integration sync, host tone, team members, and audit log.</p>
+      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-secondary-lt me-2"><i class="ti ti-settings" aria-hidden="true"></i></span><h3 class="card-title mb-0">Settings</h3></div>
+      <p class="text-secondary">Integration sync, host tone, team members, and audit log.</p>
       <a class="btn btn-outline-primary" href="/settings">Open settings</a>
     </div></div>
   </div>
-  <div class="col-md-6">
+  <div class="col-sm-6 col-md-6">
     <div class="card"><div class="card-body">
-      <h3 class="card-title">Sandbox</h3>
-      <p class="text-muted">Test grounded drafts and run the offline eval suite.</p>
+      <div class="d-flex align-items-center mb-2"><span class="avatar avatar-sm bg-secondary-lt me-2"><i class="ti ti-flask" aria-hidden="true"></i></span><h3 class="card-title mb-0">Sandbox</h3></div>
+      <p class="text-secondary">Test grounded drafts and run the offline eval suite.</p>
       <a class="btn btn-outline-primary" href="/sandbox">Open sandbox</a>
     </div></div>
   </div>
