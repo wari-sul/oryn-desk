@@ -34,6 +34,10 @@
 /* Login centers in the available page width. */
 .login-wrap { max-width: 26rem; margin-left: auto; margin-right: auto; }
 
+/* Shared HTMX request state. Uses Tabler vars so both themes adapt. */
+#htmx-error { margin-bottom: 1rem; }
+.htmx-loading { display: inline-flex; align-items: center; }
+
 @media (max-width: 991.98px) {
   .thread .message { max-width: 100%; }
   .message-inbound { margin-right: 0; }

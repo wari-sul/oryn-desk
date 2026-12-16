@@ -10,7 +10,7 @@
   </div>
 </div>
 {{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
-{{template "settings_status" .}}
+<div id="settings-status" aria-live="polite">{{template "settings_status" .}}</div>
 
 <div class="row row-cards">
   <div class="col-lg-6">

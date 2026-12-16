@@ -85,12 +85,13 @@
     <div class="card mb-3" id="draft-{{.ID}}">
       <div class="card-header">
         <div class="d-flex gap-2 flex-wrap align-items-center">
-          <span class="badge bg-secondary-lt">{{.Status}}</span>
+          {{if eq .Status "draft"}}<span class="badge bg-secondary-lt">{{.Status}}</span>{{else if or (eq .Status "approved") (eq .Status "sent")}}<span class="badge bg-success-lt">{{.Status}}</span>{{else if eq .Status "rejected"}}<span class="badge bg-danger-lt">{{.Status}}</span>{{else}}<span class="badge bg-secondary-lt">{{.Status}}</span>{{end}}
           {{if .Escalated}}<span class="badge bg-danger-lt">Escalated{{if .EscalationCategory}}: {{.EscalationCategory}}{{end}}</span>{{end}}
           {{if .GuardrailTripped}}<span class="badge bg-warning-lt">Guardrail warning</span>{{end}}
           {{if .Model}}<span class="text-secondary small">{{.Model}}</span>{{end}}
         </div>
       </div>
+      {{if eq .Status "draft"}}
       <div class="card-body">
         <form method="post" action="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-post="/inbox/{{$.Detail.Conversation.ID}}/drafts/{{.ID}}/edit" hx-target="#inbox-thread" hx-swap="outerHTML">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -113,6 +114,12 @@
           </form>
         </div>
       </div>
+      {{else}}
+      <div class="card-body">
+        <div class="draft-output">{{.Body}}</div>
+        {{if eq .Status "approved"}}<div class="text-secondary small mt-2">Approved and queued for send. No further action needed.</div>{{else if eq .Status "sent"}}<div class="text-secondary small mt-2">Sent to the guest. No further action needed.</div>{{else if eq .Status "rejected"}}<div class="text-secondary small mt-2">Rejected. No further action needed.</div>{{else}}<div class="text-secondary small mt-2">This draft is closed. No further action needed.</div>{{end}}
+      </div>
+      {{end}}
     </div>
     {{else}}
     <div class="empty py-3">
@@ -245,10 +252,7 @@
 {{end}}
 
 {{define "settings_status"}}
-<div id="settings-status" aria-live="polite">
-{{if .SyncReport}}<div class="alert alert-success" role="alert"><div class="d-flex"><div><i class="ti ti-circle-check alert-icon" aria-hidden="true"></i></div><div>Sync complete: {{.SyncReport.Properties}} properties, {{.SyncReport.Reservations}} reservations, {{.SyncReport.Guests}} guests, {{.SyncReport.Messages}} messages, {{.SyncReport.Skipped}} skipped.</div></div></div>{{end}}
-{{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
-</div>
+{{if .SyncReport}}<div class="alert alert-success" role="alert"><div class="d-flex"><div><i class="ti ti-circle-check alert-icon" aria-hidden="true"></i></div><div>Sync complete: {{.SyncReport.Properties}} properties, {{.SyncReport.Reservations}} reservations, {{.SyncReport.Guests}} guests, {{.SyncReport.Messages}} messages, {{.SyncReport.Skipped}} skipped.</div></div></div>{{else if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
 {{end}}
 
 {{define "sandbox_result"}}
