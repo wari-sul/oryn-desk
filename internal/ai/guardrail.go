@@ -124,7 +124,7 @@ func CheckGuardrail(reply string, ctx knowledge.PropertyContext, toolOutputs []s
 		token := cleanReply[m[2]:m[3]]
 		credSpans = append(credSpans, [2]int{m[2], m[3]})
 		lowerTok := strings.ToLower(token)
-		if credentialStopwords[lowerTok] {
+		if credentialStopwords[lowerTok] || !looksLikeCredentialToken(token) {
 			continue
 		}
 		if !ctx.AccessEligible {
@@ -213,6 +213,37 @@ func CheckGuardrail(reply string, ctx knowledge.PropertyContext, toolOutputs []s
 		result.EscalationCategory = category
 	}
 	return result
+}
+
+// looksLikeCredentialToken separates code-like values from ordinary prose
+// after credential keywords ("password is recorded" is not a disclosure).
+func looksLikeCredentialToken(token string) bool {
+	letters, upper, internalUpper := 0, 0, false
+	for i, r := range token {
+		switch {
+		case r >= '0' && r <= '9':
+			return true
+		case r == '-' || r == '_' || r == '#' || r == '@' || r == '!' || r == '$' || r == '%':
+			return true
+		case r >= 'A' && r <= 'Z':
+			letters++
+			upper++
+			if i > 0 {
+				internalUpper = true
+			}
+		case r >= 'a' && r <= 'z':
+			letters++
+		case r > 127:
+			letters++
+		}
+	}
+	if letters == 0 {
+		return false
+	}
+	if upper == letters {
+		return true
+	}
+	return internalUpper
 }
 
 func groundedCorpus(ctx knowledge.PropertyContext, toolOutputs []string) []string {
