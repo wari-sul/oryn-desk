@@ -51,6 +51,7 @@ type dashboardData struct {
 	// one-time simulation code, simulation codes per conversation, and the
 	// still-missing setup checklist.
 	Timezones     []string
+	Channels      []string
 	Sections      []knowledge.Section
 	Missing       []string
 	ImportPreview *importPreview

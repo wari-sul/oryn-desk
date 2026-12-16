@@ -301,6 +301,7 @@
         <p class="text-secondary small">Create a simulation to chat as the guest. Check-in and check-out use the property time zone{{with $.Property}}{{if .Timezone}} ({{.Timezone}}){{end}}{{end}}.</p>
         <form method="post" action="/properties/{{$.Property.ID}}/test-links">
           <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <div class="mb-3"><label class="form-label" for="test-channel">Simulate as</label><select class="form-select" id="test-channel" name="channel">{{range $.Channels}}<option value="{{.}}">{{channelLabel .}}</option>{{end}}</select><div class="form-hint">Which channel the guest is writing from.</div></div>
           <div class="mb-3"><label class="form-label" for="test-guest-name">Guest name</label><input class="form-control" id="test-guest-name" name="guest_name" required maxlength="200" placeholder="Test Guest"></div>
           <div class="mb-3"><label class="form-label" for="test-guest-phone">Guest phone</label><input class="form-control" id="test-guest-phone" name="guest_phone" type="tel" autocomplete="off" placeholder="+1 555 0100"><div class="form-hint">Used for the last-4-digits door code mode.</div></div>
           <div class="mb-3"><label class="form-label" for="test-guest-email">Guest email</label><input class="form-control" id="test-guest-email" name="guest_email" type="email" autocomplete="off" placeholder="guest@example.com"></div>
@@ -312,8 +313,11 @@
             <div class="col-md-6 mb-3"><label class="form-label" for="test-status">Status</label><select class="form-select" id="test-status" name="status"><option value="inquiry">Inquiry</option><option value="confirmed">Confirmed</option></select></div>
             <div class="col-md-6 mb-3"><label class="form-label" for="test-language">Language</label><select class="form-select" id="test-language" name="language"><option value="en">English (en)</option><option value="es">Spanish (es)</option><option value="fr">French (fr)</option></select></div>
           </div>
-          <button class="btn btn-primary" type="submit">Create simulation</button>
+          <button class="btn btn-primary" type="submit" id="test-submit">Simulate as Airbnb guest</button>
         </form>
+        <script>
+        (function(){var sel=document.getElementById('test-channel');var btn=document.getElementById('test-submit');if(!sel||!btn){return;}function sync(){var opt=sel.options[sel.selectedIndex];var label=opt?opt.text:"guest";btn.textContent='Simulate as '+label+' guest';}sel.addEventListener('change',sync);sync();})();
+        </script>
         {{else}}
         <p class="text-secondary small mb-0">Only owners and managers can create simulations.</p>
         {{end}}

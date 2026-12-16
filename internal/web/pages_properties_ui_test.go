@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/config"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/properties"
@@ -326,7 +327,7 @@ func (m *mockSections) SaveImportedSections(_ context.Context, tenantID, propert
 	return created, nil
 }
 
-const validTestToken = "test-code-abc123"
+const validTestToken = "SEAS-1DE2-021X"
 
 type mockTestChat struct {
 	mu      sync.Mutex
@@ -351,6 +352,7 @@ func newMockTestChat() *mockTestChat {
 	m := &mockTestChat{links: map[uuid.UUID][]workflow.TestLinkView{}}
 	m.thread = workflow.TestThread{
 		ConversationID: testConvID, PropertyName: "Harbor View Apartment",
+		Channel: "airbnb", Timezone: "America/New_York",
 		ReservationStatus: "confirmed", CheckIn: &checkIn, CheckOut: &checkOut,
 		Messages: []workflow.TestThreadMessage{
 			testThreadMessage("inbound", "guest", "What time is check-in?", "received", time.Date(2026, 6, 20, 19, 0, 0, 0, time.UTC)),
@@ -374,6 +376,9 @@ func (m *mockTestChat) CreateTestBooking(_ context.Context, tenantID, _ uuid.UUI
 		return workflow.CreatedTestBooking{}, workflow.ErrValidation
 	}
 	if in.Status != "inquiry" && in.Status != "confirmed" {
+		return workflow.CreatedTestBooking{}, workflow.ErrValidation
+	}
+	if _, ok := channels.Canonical(in.Channel); !ok {
 		return workflow.CreatedTestBooking{}, workflow.ErrValidation
 	}
 	m.created = append(m.created, in)
@@ -1104,6 +1109,28 @@ func TestHostOnlySectionNeverReachesGuestRows(t *testing.T) {
 			t.Fatalf("linked property must show the PMS import card")
 		}
 	})
+
+	t.Run("channel picker lists every channel", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := serveRequest(h, authedRequest(t, "GET", base, owner, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("detail = %d", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{
+			`<option value="airbnb">Airbnb</option>`,
+			`<option value="booking">Booking.com</option>`,
+			`<option value="vrbo">Vrbo</option>`,
+			`<option value="marriott">Marriott</option>`,
+			`<option value="expedia">Expedia</option>`,
+			`<option value="direct">Direct</option>`,
+			`Simulate as Airbnb guest`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("channel picker missing %q", want)
+			}
+		}
+	})
 }
 
 var linkedPropID = uuid.MustParse("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
@@ -1115,7 +1142,7 @@ func TestTestBookingAndRevoke(t *testing.T) {
 	bookingForm := url.Values{
 		"guest_name": {"Test Guest"}, "guest_phone": {"+1 555 0100"},
 		"check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
-		"status": {"inquiry"}, "language": {"en"},
+		"status": {"inquiry"}, "language": {"en"}, "channel": {"airbnb"},
 	}
 
 	t.Run("inquiry shows the code once without warnings", func(t *testing.T) {
@@ -1140,13 +1167,16 @@ func TestTestBookingAndRevoke(t *testing.T) {
 		if len(h.testchat.created) != 1 || h.testchat.created[0].GuestName != "Test Guest" {
 			t.Fatalf("created = %+v", h.testchat.created)
 		}
+		if h.testchat.created[0].Channel != "airbnb" {
+			t.Fatalf("created channel = %q, want airbnb", h.testchat.created[0].Channel)
+		}
 	})
 
 	t.Run("confirmed warns about real credentials", func(t *testing.T) {
 		h := newPropsHarness(t)
 		form := url.Values{
 			"guest_name": {"Test Guest"}, "check_in": {"2026-06-20T15:00"},
-			"check_out": {"2026-06-22T11:00"}, "status": {"confirmed"},
+			"check_out": {"2026-06-22T11:00"}, "status": {"confirmed"}, "channel": {"booking"},
 		}
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, form))
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "real Wi-Fi password") {
@@ -1158,15 +1188,24 @@ func TestTestBookingAndRevoke(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
 			"guest_name": {"  "}, "check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
+			"channel": {"airbnb"},
 		}))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("empty name = %d, want 400", rec.Code)
 		}
 		rec = serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
 			"guest_name": {"T"}, "check_in": {"not-a-date"}, "check_out": {"2026-06-22T11:00"},
+			"channel": {"airbnb"},
 		}))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("bad date = %d, want 400", rec.Code)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
+			"guest_name": {"T"}, "check_in": {"2026-06-20T15:00"},
+			"check_out": {"2026-06-22T11:00"}, "channel": {"carrier-pigeon"},
+		}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad channel = %d, want 400", rec.Code)
 		}
 	})
 
@@ -1293,6 +1332,18 @@ func TestGuestSignIn(t *testing.T) {
 		}
 	})
 
+	t.Run("confusable letters map to digits", func(t *testing.T) {
+		h := newPropsHarness(t)
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, guestAuthedRequest("POST", "/guest/sign-in", "", url.Values{"code": {"seas-ide2-o21x"}}))
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("confusable code = %d, want 303 after O/0 and I/1 mapping", rec.Code)
+		}
+		if got := guestCookie(t, rec).Value; got != validTestToken {
+			t.Fatalf("cookie = %q, want normalized %q", got, validTestToken)
+		}
+	})
+
 	t.Run("sign-out clears the cookie", func(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := httptest.NewRecorder()
@@ -1318,7 +1369,7 @@ func TestGuestChat(t *testing.T) {
 		}
 		body := rec.Body.String()
 		for _, want := range []string{
-			"Simulating a guest", "Harbor View Apartment",
+			"Simulating a guest on Airbnb", "Harbor View Apartment",
 			"What time is check-in?", "Check-in is at 15:00.",
 			"The host will reply", "guest-body", "setInterval", "noindex",
 			"Sign out",
@@ -1373,8 +1424,8 @@ func TestGuestChat(t *testing.T) {
 				}
 			}
 		}
-		if out.Messages[0]["at"] != "Jun 20, 19:00" {
-			t.Fatalf("feed time = %v, want UTC Jun 20, 19:00 until the timezone field lands", out.Messages[0]["at"])
+		if out.Messages[0]["at"] != "Jun 20, 15:00" {
+			t.Fatalf("feed time = %v, want property-zone Jun 20, 15:00", out.Messages[0]["at"])
 		}
 		assertGuestHeaders(t, rec)
 	})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/properties"
 	"github.com/wari-sul/oryn-desk/internal/store"
@@ -763,8 +764,14 @@ func (s *Server) testBookingCreate(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = "inquiry"
 	}
+	channel, ok := channels.Canonical(r.FormValue("channel"))
+	if !ok {
+		http.Error(w, "channel must be one of airbnb, booking, vrbo, marriott, expedia, direct", http.StatusBadRequest)
+		return
+	}
 	created, err := s.testchat.CreateTestBooking(r.Context(), p.TenantID, p.UserID, workflow.CreateTestBookingInput{
 		PropertyID: id,
+		Channel:    channel,
 		GuestName:  strings.TrimSpace(r.FormValue("guest_name")),
 		GuestPhone: strings.TrimSpace(r.FormValue("guest_phone")),
 		GuestEmail: strings.TrimSpace(r.FormValue("guest_email")),
@@ -857,6 +864,7 @@ func (s *Server) propertyDetailData(r *http.Request, p *Principal, id uuid.UUID)
 	}
 	data := dashboardData{Title: view.Name, Principal: p, Property: &view,
 		Message: savedMessage(r.URL.Query().Get("saved")), Timezones: commonTimezones,
+		Channels:       channels.Supported(),
 		HasIntegration: view.IntegrationID != nil}
 	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
 		// Legacy editors read only their own source: form rows feed the

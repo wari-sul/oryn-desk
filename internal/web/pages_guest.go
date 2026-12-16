@@ -100,8 +100,10 @@ type guestMessage struct {
 }
 
 func guestDataFromThread(thread workflow.TestThread) guestData {
+	loc := loadLocation(thread.Timezone)
 	d := guestData{
 		PropertyName:      thread.PropertyName,
+		Channel:           thread.Channel,
 		ReservationStatus: thread.ReservationStatus,
 		PollIntervalMs:    4000,
 	}
@@ -109,10 +111,10 @@ func guestDataFromThread(thread workflow.TestThread) guestData {
 		d.PropertyName = "Your stay"
 	}
 	if thread.CheckIn != nil {
-		d.CheckIn = thread.CheckIn.UTC().Format("Jan 2, 2006")
+		d.CheckIn = thread.CheckIn.In(loc).Format("Jan 2, 2006")
 	}
 	if thread.CheckOut != nil {
-		d.CheckOut = thread.CheckOut.UTC().Format("Jan 2, 2006")
+		d.CheckOut = thread.CheckOut.In(loc).Format("Jan 2, 2006")
 	}
 	for _, m := range thread.Messages {
 		from := "host"
@@ -123,7 +125,7 @@ func guestDataFromThread(thread workflow.TestThread) guestData {
 			ID:   m.ID.String(),
 			From: from,
 			Body: m.Body,
-			At:   m.CreatedAt.UTC().Format("Jan 2, 15:04"),
+			At:   m.CreatedAt.In(loc).Format("Jan 2, 15:04"),
 		})
 	}
 	if n := len(thread.Messages); n > 0 {
@@ -132,14 +134,24 @@ func guestDataFromThread(thread workflow.TestThread) guestData {
 	return d
 }
 
-// guestCode reads the access code from the guest cookie. Empty when the
-// guest has not signed in.
+// guestCode reads the access code from the guest cookie, normalized for
+// typed-letter confusion (see normalizeGuestCode). Empty when the guest
+// has not signed in.
 func guestCode(r *http.Request) string {
 	c, err := r.Cookie(guestCookieName)
 	if err != nil || c == nil {
 		return ""
 	}
-	return strings.TrimSpace(c.Value)
+	return normalizeGuestCode(c.Value)
+}
+
+// normalizeGuestCode uppercases typed codes and maps commonly confused
+// letters to their digit lookalikes (O to 0, I and L to 1), matching the
+// backend Crockford-style alphabet so guests are not rejected for glyph
+// confusion. Dashes and spaces survive; the backend strips them.
+func normalizeGuestCode(code string) string {
+	upper := strings.ToUpper(strings.TrimSpace(code))
+	return strings.NewReplacer("O", "0", "I", "1", "L", "1").Replace(upper)
 }
 
 func setGuestCode(w http.ResponseWriter, r *http.Request, secure bool, code string, maxAge int) {
@@ -199,7 +211,7 @@ func (s *Server) guestSignIn(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	code := strings.TrimSpace(r.FormValue("code"))
+	code := normalizeGuestCode(r.FormValue("code"))
 	ip := clientIP(r)
 	if code == "" || !s.loginLimiter.allow(ip, code) {
 		if code != "" {
