@@ -1,0 +1,111 @@
+{{define "guest_chat.html"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta name="description" content="Simulate a guest conversation.">
+<title>Simulate a guest - {{.PropertyName}}</title>
+<link rel="stylesheet" href="/static/tabler.min.css">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+.guest-wrap { max-width: 40rem; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; }
+.guest-head { position: sticky; top: 0; z-index: 5; background: var(--tblr-bg-surface); border-bottom: 1px solid var(--tblr-border-color); padding: 0.75rem 1rem; }
+.guest-thread { flex: 1 1 auto; padding: 1rem; display: flex; flex-direction: column; gap: 0.6rem; overflow-y: auto; }
+.guest-composer { position: sticky; bottom: 0; background: var(--tblr-bg-surface); border-top: 1px solid var(--tblr-border-color); padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom)); }
+.guest-composer .form-control { min-width: 0; }
+</style>
+</head>
+<body>
+<div class="guest-wrap">
+  <header class="guest-head">
+    <div class="d-flex align-items-center gap-2">
+      <div class="min-w-0 flex-fill">
+        <div class="text-secondary small">Simulating a guest{{if .Channel}} on {{channelLabel .Channel}}{{end}}</div>
+        <div class="fw-bold text-truncate">{{.PropertyName}}</div>
+        <div class="text-secondary small">{{if .ReservationStatus}}{{humanize .ReservationStatus}}{{if or .CheckIn .CheckOut}} ·{{end}}{{end}}{{if .CheckIn}} check-in {{.CheckIn}}{{end}}{{if .CheckOut}} · check-out {{.CheckOut}}{{end}}</div>
+      </div>
+      <form method="post" action="/guest/sign-out" class="m-0 flex-shrink-0">
+        <button class="btn btn-sm btn-ghost" type="submit">Sign out</button>
+      </form>
+    </div>
+  </header>
+  <main class="thread guest-thread" id="guest-messages" aria-live="polite">
+    {{range .Messages}}
+    <div class="message message-{{if eq .From "guest"}}inbound{{else}}outbound{{end}}" data-id="{{.ID}}">
+      <div class="message-meta"><span>{{if eq .From "guest"}}You{{else}}Host{{end}}</span><span aria-hidden="true">·</span><time>{{.At}}</time></div>
+      <div>{{.Body}}</div>
+    </div>
+    {{else}}
+    <div class="empty py-4" id="guest-empty">
+      <p class="empty-title">Say hello to start</p>
+      <p class="empty-subtitle text-secondary">Write your first message below and the host will reply here.</p>
+    </div>
+    {{end}}
+  </main>
+  {{if .Error}}<div class="alert alert-warning mx-3" role="alert">{{.Error}}</div>{{end}}
+  <div class="mx-3 mb-2 text-secondary small" id="guest-waiting"{{if not .LastFromGuest}} hidden{{end}}>Sent. The host will reply here.</div>
+  <form class="guest-composer" method="post" action="/guest/messages">
+    <label class="form-label visually-hidden" for="guest-body">Message</label>
+    <div class="d-flex gap-2">
+      <input class="form-control" id="guest-body" name="body" required maxlength="4000" placeholder="Write a message" autocomplete="off" enterkeyhint="send">
+      <button class="btn btn-primary flex-shrink-0" type="submit" aria-label="Send message"><i class="ti ti-send" aria-hidden="true"></i><span class="d-none d-sm-inline ms-1">Send</span></button>
+    </div>
+  </form>
+</div>
+<link rel="stylesheet" href="/static/icons/tabler-icons.min.css">
+<script>
+(function(){
+var list = document.getElementById('guest-messages');
+var waiting = document.getElementById('guest-waiting');
+var empty = document.getElementById('guest-empty');
+var lastIds = Array.prototype.map.call(list.querySelectorAll('[data-id]'), function(el){ return el.getAttribute('data-id'); }).join(',');
+function render(msgs, lastFromGuest){
+  var ids = msgs.map(function(m){ return m.id; }).join(',');
+  if (ids === lastIds) { setWaiting(lastFromGuest); return; }
+  lastIds = ids;
+  while (list.firstChild) { list.removeChild(list.firstChild); }
+  if (!msgs.length) {
+    if (empty) { list.appendChild(empty); }
+  } else {
+    msgs.forEach(function(m){
+      var wrap = document.createElement('div');
+      wrap.className = 'message ' + (m.from === 'guest' ? 'message-inbound' : 'message-outbound');
+      wrap.setAttribute('data-id', m.id);
+      var meta = document.createElement('div');
+      meta.className = 'message-meta';
+      var who = document.createElement('span');
+      who.textContent = m.from === 'guest' ? 'You' : 'Host';
+      var dot = document.createElement('span');
+      dot.setAttribute('aria-hidden', 'true');
+      dot.textContent = '·';
+      var t = document.createElement('time');
+      t.textContent = m.at;
+      meta.appendChild(who); meta.appendChild(dot); meta.appendChild(t);
+      var body = document.createElement('div');
+      body.textContent = m.body;
+      wrap.appendChild(meta); wrap.appendChild(body);
+      list.appendChild(wrap);
+    });
+  }
+  setWaiting(lastFromGuest);
+  list.scrollTop = list.scrollHeight;
+}
+function setWaiting(lastFromGuest){
+  if (!waiting) { return; }
+  if (lastFromGuest) { waiting.removeAttribute('hidden'); }
+  else { waiting.setAttribute('hidden', ''); }
+}
+setInterval(function(){
+  if (document.hidden) { return; }
+  fetch('/guest/feed', {headers: {'Accept': 'application/json'}})
+    .then(function(r){ if (!r.ok) { return null; } return r.json(); })
+    .then(function(data){ if (data) { render(data.messages || [], !!data.last_from_guest); } })
+    .catch(function(){});
+}, {{.PollIntervalMs}});
+})();
+</script>
+</body>
+</html>
+{{end}}

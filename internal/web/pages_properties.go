@@ -152,8 +152,8 @@ func (s *Server) propertiesPage(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		return
 	}
-	data := dashboardData{Title: "Properties", Principal: p}
-	props, err := s.listProperties(r.Context(), p.TenantID)
+	data := dashboardData{Title: "Properties", Principal: p, Timezones: commonTimezones, Message: savedMessage(r.URL.Query().Get("saved"))}
+	props, err := s.listPropertyViews(r.Context(), p.TenantID)
 	if err != nil {
 		data.Error = "Properties are unavailable right now."
 	} else {
@@ -180,6 +180,16 @@ func savedMessage(key string) string {
 		return "Access settings saved."
 	case "autopilot":
 		return "Autopilot setting saved."
+	case "basics":
+		return "Property details saved."
+	case "reply":
+		return "Reply settings saved."
+	case "archived":
+		return "Property archived."
+	case "sections":
+		return "Knowledge sections saved."
+	case "imported":
+		return "Markdown import finished."
 	default:
 		return ""
 	}
@@ -198,41 +208,16 @@ func (s *Server) propertyDetailPage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	prop, err := s.getProperty(r.Context(), p.TenantID, id)
+	data, err := s.propertyDetailData(r, p, id)
 	if err != nil {
-		s.writeInternalError(w, r, "web: load property", err)
+		s.writePropsError(w, r, "web: load property", err)
 		return
 	}
-	if prop == nil {
+	if data == nil {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	// Copy before redacting so the stored view is never mutated. Agents
-	// never see credential fields. The Wi-Fi password is never echoed
-	// into GET HTML for any role: blank on submit preserves it.
-	view := *prop
-	view.WifiPassword = ""
-	if p.Role != "owner" && p.Role != "manager" {
-		view.DoorCode = ""
-		view.WifiName = ""
-		view.AccessInstructions = ""
-	}
-	data := dashboardData{Title: view.Name, Principal: p, Property: &view, Message: savedMessage(r.URL.Query().Get("saved"))}
-	if bundle, err := s.knowledge.GetBundle(r.Context(), p.TenantID, id); err == nil {
-		data.KnowledgeItems = bundle.Items
-		var items []structFields
-		for _, it := range bundle.Items {
-			items = append(items, structFields{Fields: it.Fields})
-			if it.Source == "free_text" && it.FreeText != "" && data.FreeText == "" {
-				data.FreeText = it.FreeText
-			}
-			if data.FreeText == "" && it.FreeText != "" {
-				data.FreeText = it.FreeText
-			}
-		}
-		data.KnowledgeFields = knowledgeFieldsFromBundle(items)
-	}
-	s.renderDashboard(w, r, "property_detail.html", data)
+	s.renderDashboard(w, r, "property_detail.html", *data)
 }
 
 func (s *Server) propertyKnowledgeForm(w http.ResponseWriter, r *http.Request) {
@@ -411,6 +396,11 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "check_out_time must be HH:MM", http.StatusBadRequest)
 		return
 	}
+	doorMode := strings.ToLower(strings.TrimSpace(r.FormValue("door_code_mode")))
+	if doorMode != "" && doorMode != "fixed" && doorMode != "phone_last4" && doorMode != "none" {
+		http.Error(w, "door_code_mode must be fixed, phone_last4, or none", http.StatusBadRequest)
+		return
+	}
 	// Audit metadata records which fields were submitted, never values.
 	changed := []string{}
 	for _, f := range []struct{ name, value string }{
@@ -420,6 +410,7 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 		{"access_instructions", r.FormValue("access_instructions")},
 		{"check_in_time", checkInTime},
 		{"check_out_time", checkOutTime},
+		{"door_code_mode", doorMode},
 	} {
 		if strings.TrimSpace(f.value) != "" {
 			changed = append(changed, f.name)
@@ -444,11 +435,12 @@ func (s *Server) propertyAccessUpdate(w http.ResponseWriter, r *http.Request) {
 					pre_checkin_window_hours = CASE WHEN $5 < 0 THEN pre_checkin_window_hours ELSE $5::int END,
 					check_in_time = CASE WHEN $6 = '' THEN check_in_time ELSE $6 END,
 					check_out_time = CASE WHEN $7 = '' THEN check_out_time ELSE $7 END,
+					door_code_mode = CASE WHEN $8 = '' THEN door_code_mode ELSE $8 END,
 					updated_at = now()
-				WHERE id = $8`,
+				WHERE id = $9`,
 				r.FormValue("wifi_name"), r.FormValue("wifi_password"),
 				r.FormValue("door_code"), r.FormValue("access_instructions"),
-				hours, checkInTime, checkOutTime, id)
+				hours, checkInTime, checkOutTime, doorMode, id)
 			if err != nil {
 				return err
 			}

@@ -186,7 +186,14 @@ func validCSRFToken(r *http.Request, p *Principal) bool {
 		return false
 	}
 	candidates := []string{r.Header.Get("X-CSRF-Token")}
-	_ = r.ParseForm()
+	// ParseForm skips multipart bodies, so file-upload forms would never
+	// see their field token. Parse those explicitly within the same bound
+	// the form routes use.
+	if ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";"); strings.TrimSpace(ct) == "multipart/form-data" {
+		_ = r.ParseMultipartForm(maxFormBodyBytes)
+	} else {
+		_ = r.ParseForm()
+	}
 	for _, field := range []string{"csrf_token", "_csrf"} {
 		candidates = append(candidates, r.Form[field]...)
 		if v := r.FormValue(field); v != "" {

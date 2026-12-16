@@ -25,7 +25,7 @@ func NewInboxService(pool *pgxpool.Pool) *PGInboxService {
 }
 
 const summarySelect = `
-	SELECT c.id, COALESCE(p.name, ''), COALESCE(g.name, ''), c.status,
+	SELECT c.id, COALESCE(p.name, ''), COALESCE(g.name, ''), c.status, c.channel,
 	       COALESCE(lm.body, ''), c.last_message_at,
 	       COALESCE(dc.cnt, 0), COALESCE(ac.cnt, 0)
 	FROM conversations c
@@ -47,7 +47,7 @@ const summarySelect = `
 
 func scanSummary(row pgx.Row) (ConversationSummary, error) {
 	var s ConversationSummary
-	err := row.Scan(&s.ID, &s.PropertyName, &s.GuestName, &s.Status,
+	err := row.Scan(&s.ID, &s.PropertyName, &s.GuestName, &s.Status, &s.Channel,
 		&s.LastMessage, &s.LastMessageAt, &s.PendingDrafts, &s.OpenActionItems)
 	if err != nil {
 		return s, err
@@ -93,7 +93,7 @@ func (s *PGInboxService) GetConversation(ctx context.Context, tenantID, conversa
 		var summary ConversationSummary
 		var propID *uuid.UUID
 		row := tx.QueryRow(ctx, `
-			SELECT c.id, COALESCE(p.name, ''), COALESCE(g.name, ''), c.status,
+			SELECT c.id, COALESCE(p.name, ''), COALESCE(g.name, ''), c.status, c.channel,
 			       COALESCE(lm.body, ''), c.last_message_at,
 			       COALESCE(dc.cnt, 0), COALESCE(ac.cnt, 0),
 			       c.property_id, c.reservation_id,
@@ -117,7 +117,7 @@ func (s *PGInboxService) GetConversation(ctx context.Context, tenantID, conversa
 				WHERE a.tenant_id = c.tenant_id AND a.conversation_id = c.id AND a.status IN ('open', 'escalated')
 			) ac ON true
 			WHERE c.tenant_id = $1 AND c.id = $2 AND (c.property_id IS NULL OR p.archived_at IS NULL)`, tenantID, conversationID)
-		err := row.Scan(&summary.ID, &summary.PropertyName, &summary.GuestName, &summary.Status,
+		err := row.Scan(&summary.ID, &summary.PropertyName, &summary.GuestName, &summary.Status, &summary.Channel,
 			&summary.LastMessage, &summary.LastMessageAt, &summary.PendingDrafts, &summary.OpenActionItems,
 			&propID, &detail.ReservationID, &detail.ReservationStatus,
 			&detail.CheckIn, &detail.CheckOut, &detail.AutopilotEnabled)

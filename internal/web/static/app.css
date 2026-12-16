@@ -58,14 +58,25 @@
 /* Draft output blocks. */
 .draft-output { white-space: pre-wrap; overflow-wrap: break-word; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); border: 1px solid var(--tblr-border-color); padding: 0.75rem; border-radius: 0.5rem; }
 
-/* Priority and status badges without an explicit bg-* class. */
-.badge.priority-urgent, .badge.priority-high { background: var(--tblr-danger); color: #fff; }
-.badge.priority-medium { background: var(--tblr-warning); color: var(--tblr-dark); }
-.badge.priority-low { background: var(--tblr-secondary); color: #fff; }
-.badge.status-done, .badge.status-sent, .badge.status-approved, .badge.status-connected, .badge.status-active { background: var(--tblr-success); color: #fff; }
-.badge.status-escalated, .badge.status-rejected, .badge.status-failed, .badge.status-error { background: var(--tblr-danger); color: #fff; }
-.badge.status-open { background: var(--tblr-info); color: #fff; }
-.badge.status-pending, .badge.status-draft, .badge.status-syncing { background: var(--tblr-warning); color: var(--tblr-dark); }
+/* Badges use the Tabler light style everywhere (bg-*-lt). No solid
+   status or priority badges: one rule for every page. */
+
+/* Cards share one header rhythm: the same minimum height whether or not
+   the header carries buttons, with content vertically centered. */
+.card > .card-header { min-height: 3.25rem; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.card > .card-header .card-title { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.card > .card-header .btn { flex-shrink: 0; }
+
+/* row-deck equalizes card heights on desktop by making each column a flex
+   container. On phones that squeezes cards side by side instead of
+   stacking them, so columns go back to block below the lg breakpoint. */
+@media (max-width: 991.98px) {
+  .row-deck > [class*="col"] { display: block; }
+}
+
+/* Knowledge sections keep author line breaks in display and editing. */
+.knowledge-body { white-space: pre-wrap; overflow-wrap: break-word; }
+textarea.knowledge-input { white-space: pre-wrap; }
 
 /* Keep tables readable with long guest text. */
 .table td, .table th { overflow-wrap: break-word; }

@@ -16,6 +16,7 @@ import (
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/pms"
+	"github.com/wari-sul/oryn-desk/internal/properties"
 	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
 	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
@@ -38,8 +39,14 @@ type Server struct {
 	audit     workflow.AuditService
 	inbox     workflow.InboxService
 	reply     workflow.ReplyService
-	tmpl      map[string]*template.Template
-	handler   http.Handler
+	// Properties owns manual property CRUD plus reply settings and
+	// archiving; Sections owns knowledge sections and markdown import;
+	// TestChat backs guest simulation sign-in plus the host test card.
+	props    properties.Service
+	sections knowledge.SectionService
+	testchat workflow.TestChatService
+	tmpl     map[string]*template.Template
+	handler  http.Handler
 
 	loginLimiter *loginLimiter
 	loginSem     chan struct{}
@@ -64,6 +71,9 @@ type Deps struct {
 	Audit     workflow.AuditService
 	Inbox     workflow.InboxService
 	Reply     workflow.ReplyService
+	Props     properties.Service
+	Sections  knowledge.SectionService
+	TestChat  workflow.TestChatService
 	Logger    *slog.Logger
 }
 
@@ -111,6 +121,15 @@ func NewServer(d Deps) (*Server, error) {
 	if d.Reply == nil {
 		d.Reply = workflow.StubReply{}
 	}
+	if d.Props == nil {
+		d.Props = properties.StubService{}
+	}
+	if d.Sections == nil {
+		d.Sections = knowledge.StubService{}
+	}
+	if d.TestChat == nil {
+		d.TestChat = workflow.StubTestChat{}
+	}
 	logger := d.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -119,7 +138,8 @@ func NewServer(d Deps) (*Server, error) {
 		cfg: d.Config, pool: d.Pool, registry: d.Registry, auth: d.Auth,
 		pms: d.PMS, knowledge: d.Knowledge, sync: d.Sync, ai: d.AI,
 		messaging: d.Messaging, drafts: d.Drafts, actions: d.Actions,
-		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, reply: d.Reply, tmpl: tmpl,
+		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, reply: d.Reply,
+		props: d.Props, sections: d.Sections, testchat: d.TestChat, tmpl: tmpl,
 		loginLimiter: newLoginLimiter(),
 		loginSem:     make(chan struct{}, loginSemaphoreSize),
 		logger:       logger,
@@ -133,6 +153,7 @@ func NewServer(d Deps) (*Server, error) {
 	mux.Handle("POST /switch-tenant", RequireAuth(RequireCSRF(http.HandlerFunc(s.HandleSwitchTenant))))
 	mux.Handle("GET /static/", http.FileServerFS(staticFS))
 	s.RegisterDashboardRoutes(mux, RequireAuth, RequireRole, RequireCSRF)
+	s.registerGuestRoutes(mux)
 	s.handler = securityHeadersMiddleware(s.recoverMiddleware(s.authMiddleware(mux)))
 	return s, nil
 }

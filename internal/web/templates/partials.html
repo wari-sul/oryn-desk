@@ -25,6 +25,7 @@
           <div class="conv-prop">{{.PropertyName}}</div>
           <div class="conv-preview">{{if .LastMessage}}{{.LastMessage}}{{else}}No messages yet{{end}}</div>
           <div class="d-flex gap-1 flex-wrap mt-1">
+            {{if .Channel}}<span class="badge bg-secondary-lt">{{channelLabel .Channel}}</span>{{end}}
             {{if .PendingDrafts}}<span class="badge bg-warning-lt">Needs reply</span>{{end}}
             {{if .OpenActionItems}}<span class="badge bg-danger-lt">Urgent</span>{{end}}
           </div>
@@ -57,6 +58,7 @@
       </div>
       <div class="d-flex gap-1 flex-wrap mt-1 align-items-center">
         <span class="badge bg-secondary-lt">{{humanize .Detail.Conversation.Status}}</span>
+        {{if .Detail.Conversation.Channel}}<span class="badge bg-secondary-lt">{{channelLabel .Detail.Conversation.Channel}}</span>{{end}}
         {{if .Detail.AutopilotEnabled}}<span class="badge bg-success-lt">Autopilot on</span>{{end}}
       </div>
     </div>
@@ -136,7 +138,7 @@
     <h4 class="subheader">Guest</h4>
     <div class="mb-3"><strong>{{.Detail.Conversation.GuestName}}</strong></div>
     <h4 class="subheader">Property</h4>
-    <div class="mb-3">{{.Detail.Conversation.PropertyName}}</div>
+    <div class="mb-3">{{.Detail.Conversation.PropertyName}}{{if .Detail.Conversation.Channel}} <span class="badge bg-secondary-lt">{{channelLabel .Detail.Conversation.Channel}}</span>{{end}}</div>
     {{if eq .Detail.Conversation.PropertyName "Unassigned property"}}
     {{if .Properties}}
     <form method="post" action="/inbox/{{.Detail.Conversation.ID}}/property" hx-post="/inbox/{{.Detail.Conversation.ID}}/property" hx-target="#inbox-main" hx-swap="outerHTML" class="mb-3">
@@ -161,16 +163,43 @@
     {{if .Detail.Actions}}
     <h4 class="subheader">Open action items</h4>
     <div class="list-group list-group-flush mb-2">
-      {{range .Detail.Actions}}<a class="list-group-item px-0" href="/action-items?filter=all"><span class="fw-medium">{{.Title}}</span> <span class="badge bg-secondary-lt">{{humanize .Priority}}</span> <span class="badge bg-secondary-lt">{{humanize .Status}}</span></a>{{end}}
+      {{range .Detail.Actions}}<a class="list-group-item px-0" href="/action-items?filter=all#item-{{.ID}}"><span class="fw-medium">{{.Title}}</span> <span class="badge bg-secondary-lt">{{humanize .Priority}}</span> <span class="badge bg-secondary-lt">{{humanize .Status}}</span></a>{{end}}
     </div>
     {{else}}
     <p class="text-secondary small">No open action items.</p>
     {{end}}
+    {{template "test_links" .}}
     {{else}}
     <p class="text-secondary small mb-0">Select a conversation to see booking facts.</p>
     {{end}}
   </div>
 </div>
+{{end}}
+
+{{define "test_links"}}
+{{if .Detail}}
+<h4 class="subheader mt-3">Simulation codes</h4>
+{{if .TestLinks}}
+<div class="list-group list-group-flush mb-2">
+  {{range .TestLinks}}
+  <div class="list-group-item px-0">
+    <div class="d-flex align-items-center gap-2 flex-wrap">
+      {{if .RevokedAt}}<span class="badge bg-secondary-lt">Revoked</span>{{else if .Active}}<span class="badge bg-success-lt">Active</span>{{else}}<span class="badge bg-warning-lt">Expired</span>{{end}}
+      <span class="text-secondary small">expires {{fmtTime .ExpiresAt "UTC"}}</span>
+    </div>
+    {{if not .RevokedAt}}
+    <form method="post" action="/inbox/{{.ConversationID}}/test-links/{{.ID}}/revoke" hx-post="/inbox/{{.ConversationID}}/test-links/{{.ID}}/revoke" hx-target="#inbox-main" hx-swap="outerHTML" class="mt-1" data-confirm="Revoke this simulation code? The guest session will stop working.">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <button class="btn btn-sm btn-outline-danger" type="submit">Revoke</button>
+    </form>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+{{else}}
+<p class="text-secondary small">No simulation codes for this conversation. Create one from the property Simulate tab.</p>
+{{end}}
+{{end}}
 {{end}}
 
 {{define "properties_table"}}
@@ -196,7 +225,7 @@
       <div class="empty py-4">
         <div class="empty-icon"><i class="ti ti-building" aria-hidden="true"></i></div>
         <p class="empty-title">No properties yet</p>
-        <p class="empty-subtitle text-secondary">Sync an integration from Settings.</p>
+        <p class="empty-subtitle text-secondary">Add your first place on this page. It takes less than a minute, and you can fill in knowledge and access details next.</p>
       </div>
     </td></tr>
     {{end}}
@@ -217,13 +246,13 @@
     <thead><tr><th>Title</th><th>Property</th><th>Kind</th><th>Priority</th><th>Status</th><th>Created</th><th><span class="visually-hidden">Actions</span></th></tr></thead>
     <tbody>
     {{range .Actions}}
-    <tr>
+    <tr id="item-{{.ID}}">
       <td><strong>{{.Title}}</strong>{{if .Details}}<div class="text-secondary small">{{.Details}}</div>{{end}}</td>
       <td class="text-secondary">{{if .PropertyName}}{{.PropertyName}}{{else}}-{{end}}</td>
       <td><span class="badge bg-secondary-lt">{{humanize .Kind}}</span></td>
-      <td><span class="badge priority-{{.Priority}}">{{humanize .Priority}}</span></td>
-      <td><span class="badge status-{{.Status}}">{{humanize .Status}}</span></td>
-      <td class="text-secondary text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td>
+      <td><span class="badge {{priorityBadgeClass .Priority}}">{{humanize .Priority}}</span></td>
+      <td><span class="badge {{statusBadgeClass .Status}}">{{humanize .Status}}</span></td>
+      <td class="text-secondary text-nowrap">{{actionTime . $.ActionTimezones}}</td>
       <td class="text-end">
         {{if eq .Status "done"}}
         <form method="post" action="/action-items/{{.ID}}/reopen" hx-post="/action-items/{{.ID}}/reopen" hx-target="#action-items-table" hx-swap="outerHTML" class="m-0">
@@ -288,9 +317,8 @@
 {{define "sandbox_eval"}}
 <div class="card mt-3" id="sandbox-eval-results">
   <div class="card-header"><h3 class="card-title mb-0">Offline eval suite</h3></div>
-  <div class="card-body p-0">
   {{if .EvalResults}}
-  <div class="table-responsive"><table class="table table-vcenter mb-0">
+  <div class="table-responsive"><table class="table table-vcenter card-table mb-0">
     <thead><tr><th>Case</th><th>Result</th><th>Detail</th><th>Escalation</th><th>Draft</th></tr></thead>
     <tbody>
     {{range .EvalResults}}
@@ -305,7 +333,7 @@
     </tbody>
   </table></div>
   {{else}}
-  <div class="p-4 text-secondary">No eval results yet.</div>
+  <div class="card-body"><div class="p-4 text-secondary">No eval results yet.</div></div>
   {{end}}
   </div>
 </div>

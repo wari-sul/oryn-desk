@@ -18,6 +18,7 @@ type dashboardDraftItem struct {
 	ConversationID uuid.UUID
 	GuestName      string
 	PropertyName   string
+	Channel        string
 	Preview        string
 	CreatedAt      workflow.DraftView
 }
@@ -69,7 +70,7 @@ func (s *Server) loadPendingDrafts(ctx context.Context, tenantID uuid.UUID) ([]d
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT d.id, d.conversation_id, d.body, d.created_at,
-			       COALESCE(g.name, ''), COALESCE(p.name, '')
+			       COALESCE(g.name, ''), COALESCE(p.name, ''), COALESCE(c.channel, '')
 			FROM drafts d
 			JOIN conversations c ON c.tenant_id = d.tenant_id AND c.id = d.conversation_id
 			LEFT JOIN guests g ON g.tenant_id = c.tenant_id AND g.id = c.guest_id
@@ -83,7 +84,7 @@ func (s *Server) loadPendingDrafts(ctx context.Context, tenantID uuid.UUID) ([]d
 		for rows.Next() {
 			var it dashboardDraftItem
 			var dv workflow.DraftView
-			if err := rows.Scan(&it.DraftID, &it.ConversationID, &it.Preview, &dv.CreatedAt, &it.GuestName, &it.PropertyName); err != nil {
+			if err := rows.Scan(&it.DraftID, &it.ConversationID, &it.Preview, &dv.CreatedAt, &it.GuestName, &it.PropertyName, &it.Channel); err != nil {
 				return err
 			}
 			if it.GuestName == "" {

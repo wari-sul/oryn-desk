@@ -18,20 +18,19 @@
 {{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
 <div id="settings-status" aria-live="polite">{{template "settings_status" .}}</div>
 
-<div class="row row-cards">
+<div class="row row-deck row-cards">
   <div class="col-lg-6">
     <div class="card">
       <div class="card-header"><h3 class="card-title mb-0">Integrations</h3></div>
-      <div class="card-body">
-        {{if .Integrations}}
-        <div class="table-responsive"><table class="table table-vcenter">
+      {{if .Integrations}}
+      <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>Provider</th><th>Account</th><th>Status</th><th>Last synced</th><th><span class="visually-hidden">Sync</span></th></tr></thead>
           <tbody>
           {{range .Integrations}}
           <tr>
             <td>{{humanize .Provider}}</td><td class="text-secondary">{{.ExternalAccountID}}</td>
-            <td><span class="badge status-{{.Status}}">{{humanize .Status}}</span></td>
-            <td class="text-secondary text-nowrap">{{fmtTime .LastSyncedAt "UTC"}}</td>
+            <td><span class="badge {{statusBadgeClass .Status}}">{{humanize .Status}}</span></td>
+            <td class="text-secondary text-nowrap">{{if .LastSyncedAt}}{{fmtTime .LastSyncedAt "UTC"}} UTC{{else}}Never{{end}}</td>
             <td class="text-end">
               <form method="post" action="/settings/sync" hx-post="/settings/sync" hx-target="#settings-status" hx-swap="innerHTML" class="m-0">
                 <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
@@ -43,7 +42,8 @@
           {{end}}
           </tbody>
         </table></div>
-        {{else}}
+      {{else}}
+      <div class="card-body">
         <div class="empty py-3">
           <p class="empty-title">No integrations connected yet</p>
           <p class="empty-subtitle text-secondary">Run a sync to pull properties, reservations, and messages.</p>
@@ -52,8 +52,8 @@
           <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
           <button class="btn btn-primary" type="submit">Sync now</button>
         </form>
-        {{end}}
       </div>
+      {{end}}
     </div>
   </div>
 
@@ -96,7 +96,7 @@
         {{if .Audit}}
         <div class="table-responsive"><table class="table table-vcenter card-table">
           <thead><tr><th>When</th><th>Action</th><th>Target</th><th>Actor</th></tr></thead>
-          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td><td>{{humanize .Action}}</td><td class="text-secondary">{{if .Target}}{{if len .Target}}{{.Target}}{{else}}-{{end}}{{else}}-{{end}}</td><td class="text-secondary">{{actorName .ActorUserID $.ActorNames}}</td></tr>{{end}}</tbody>
+          <tbody>{{range .Audit}}<tr><td class="text-nowrap">{{fmtTime .CreatedAt "UTC"}}</td><td>{{humanize .Action}}</td><td class="text-secondary">{{auditTargetEntry . $.AuditTargets}}</td><td class="text-secondary">{{actorName .ActorUserID $.ActorNames}}</td></tr>{{end}}</tbody>
         </table></div>
         {{else}}<p class="text-secondary mb-0 p-3">No audit entries yet.</p>{{end}}
       </div>

@@ -17,5 +17,35 @@
 {{define "content"}}
 {{if .Error}}<div class="alert alert-warning" role="alert"><div class="d-flex"><div><i class="ti ti-alert-triangle alert-icon" aria-hidden="true"></i></div><div>{{.Error}}</div></div></div>{{end}}
 {{if .Message}}<div class="alert alert-success" role="alert">{{.Message}}</div>{{end}}
-{{template "properties_table" .}}
+<div class="row row-deck row-cards">
+  <div class="col-lg-8">
+    {{template "properties_table" .}}
+  </div>
+  <div class="col-lg-4">
+    {{if or (eq .Principal.Role "owner") (eq .Principal.Role "manager")}}
+    <div class="card">
+      <div class="card-header"><h3 class="card-title mb-0">Add property</h3></div>
+      <div class="card-body">
+        <p class="text-secondary small">Add a place by hand. PMS-linked places arrive through sync instead.</p>
+        <form method="post" action="/properties">
+          <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+          <div class="mb-3"><label class="form-label" for="prop-name">Name</label><input class="form-control" id="prop-name" name="name" required maxlength="200" placeholder="Harbor View Apartment"></div>
+          <div class="mb-3"><label class="form-label" for="prop-address">Address</label><input class="form-control" id="prop-address" name="address" maxlength="500" placeholder="12 Harbor Lane, Portland" autocomplete="off"></div>
+          <div class="mb-3"><label class="form-label" for="prop-timezone">Time zone</label><input class="form-control" id="prop-timezone" name="timezone" list="tz-list" placeholder="America/New_York" autocomplete="off"><datalist id="tz-list">{{range .Timezones}}<option value="{{.}}"></option>{{end}}</datalist><div class="form-hint">An IANA time zone, for example America/New_York. Guests see times in this zone.</div></div>
+          <div class="row">
+            <div class="col-md-6 mb-3"><label class="form-label" for="prop-checkin">Check-in</label><input class="form-control" id="prop-checkin" name="check_in_time" placeholder="15:00" pattern="[0-2][0-9]:[0-5][0-9]"></div>
+            <div class="col-md-6 mb-3"><label class="form-label" for="prop-checkout">Check-out</label><input class="form-control" id="prop-checkout" name="check_out_time" placeholder="11:00" pattern="[0-2][0-9]:[0-5][0-9]"></div>
+          </div>
+          <div class="mb-3"><label class="form-label" for="prop-window">Pre-check-in window (hours)</label><input class="form-control" id="prop-window" name="pre_checkin_window_hours" type="number" min="0" max="720" placeholder="24"><div class="form-hint">Access details go out only inside this window before check-in.</div></div>
+          <button class="btn btn-primary" type="submit">Add property</button>
+        </form>
+      </div>
+    </div>
+    {{else}}
+    <div class="card">
+      <div class="card-body"><p class="text-secondary small mb-0">Only owners and managers can add properties.</p></div>
+    </div>
+    {{end}}
+  </div>
+</div>
 {{end}}
