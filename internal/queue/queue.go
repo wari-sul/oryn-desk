@@ -143,6 +143,24 @@ const (
 	heartbeatSafetyCoef = 3
 )
 
+// DraftRetryBackoff spaces draft-generation retries over minutes so a
+// short AI provider outage does not dead-letter the draft before the
+// provider recovers (1m-ish total was ~15s with the fast default).
+func DraftRetryBackoff(attempt int32) time.Duration {
+	switch {
+	case attempt <= 1:
+		return 30 * time.Second
+	case attempt == 2:
+		return time.Minute
+	case attempt == 3:
+		return 2 * time.Minute
+	case attempt == 4:
+		return 4 * time.Minute
+	default:
+		return 5 * time.Minute
+	}
+}
+
 func (c Config) withDefaults() Config {
 	if c.BatchSize <= 0 {
 		c.BatchSize = 1

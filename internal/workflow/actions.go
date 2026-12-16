@@ -114,10 +114,20 @@ func (s *PGActionItemService) ReopenActionItem(ctx context.Context, tenantID, id
 	return s.transition(ctx, tenantID, id, actorUserID, "open", "action_item.reopened")
 }
 
+func isEscalationKind(kind string) bool {
+	switch kind {
+	case "escalated", "escalation", "escalate":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *PGActionItemService) transition(ctx context.Context, tenantID, id, actorUserID uuid.UUID, toStatus, auditAction string) error {
 	return store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
-		var status string
-		err := tx.QueryRow(ctx, `SELECT status FROM action_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&status)
+		var status, kind string
+		var conversationID *uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT status, kind, conversation_id FROM action_items WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, id).Scan(&status, &kind, &conversationID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: action item %s", ErrNotFound, id)
 		}
@@ -134,6 +144,32 @@ func (s *PGActionItemService) transition(ctx context.Context, tenantID, id, acto
 			UPDATE action_items SET status = $3, updated_at = now()
 			WHERE tenant_id = $1 AND id = $2`, tenantID, id, toStatus); err != nil {
 			return fmt.Errorf("workflow: update action item: %w", err)
+		}
+		if conversationID != nil && isEscalationKind(kind) {
+			if toStatus == "done" {
+				var remaining int
+				err := tx.QueryRow(ctx, `
+					SELECT count(*) FROM action_items
+					WHERE tenant_id = $1 AND conversation_id = $2
+					  AND kind IN ('escalated', 'escalation', 'escalate')
+					  AND status IN ('open', 'escalated')`, tenantID, *conversationID).Scan(&remaining)
+				if err != nil {
+					return fmt.Errorf("workflow: count open escalations: %w", err)
+				}
+				if remaining == 0 {
+					if _, err := tx.Exec(ctx, `
+						UPDATE conversations SET status = 'open'
+						WHERE tenant_id = $1 AND id = $2 AND status = 'escalated'`, tenantID, *conversationID); err != nil {
+						return fmt.Errorf("workflow: reopen conversation: %w", err)
+					}
+				}
+			} else if toStatus == "open" {
+				if _, err := tx.Exec(ctx, `
+					UPDATE conversations SET status = 'escalated'
+					WHERE tenant_id = $1 AND id = $2 AND status = 'open'`, tenantID, *conversationID); err != nil {
+					return fmt.Errorf("workflow: re-escalate conversation: %w", err)
+				}
+			}
 		}
 		return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), auditAction, id.String(), nil)
 	})

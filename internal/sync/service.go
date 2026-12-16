@@ -408,11 +408,11 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 			}
 			var msgID uuid.UUID
 			err := tx.QueryRow(ctx, `
-				INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status, sent_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+				INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status, sent_at, created_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, now()))
 				ON CONFLICT (tenant_id, external_id) DO NOTHING
 				RETURNING id`,
-				tenantID, convID, m.ExternalID, m.Direction, m.Author, m.Body, lang, msgStatus, timePtr(m.SentAt)).Scan(&msgID)
+				tenantID, convID, m.ExternalID, m.Direction, m.Author, m.Body, lang, msgStatus, timePtr(m.SentAt), timePtr(m.SentAt)).Scan(&msgID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				report.Skipped++
 				continue

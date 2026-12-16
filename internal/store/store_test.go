@@ -575,7 +575,7 @@ func TestSecurityDefinerFunctions(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"desk_auth_list_memberships", "desk_auth_lookup_session", "desk_auth_lookup_user", "desk_claim_jobs", "desk_list_active_integrations", "desk_list_tenant_members", "desk_resolve_integration"}
+		want := []string{"desk_auth_list_memberships", "desk_auth_lookup_session", "desk_auth_lookup_user", "desk_claim_jobs", "desk_cleanup_expired", "desk_list_active_integrations", "desk_list_tenant_members", "desk_resolve_integration"}
 		var names []string
 		for _, f := range fns {
 			names = append(names, f.name)

@@ -464,7 +464,86 @@ func (s *PGMessagingService) SimulateGuestMessage(ctx context.Context, tenantID,
 	return msgID, nil
 }
 
+// HandleGenerateDraftJob wraps the draft handler: when the job is on its
+// final attempt (or fails permanently), an urgent action item is left for
+// the host in a fresh transaction, since the handler savepoint rolls back.
 func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.Tx, job queue.Job) error {
+	err := s.handleGenerateDraftJob(ctx, tx, job)
+	if err == nil {
+		return nil
+	}
+	if s.shouldRecordDraftFailure(job, err) {
+		_ = s.recordDraftFailed(ctx, job, err)
+	}
+	return err
+}
+
+func (s *PGMessagingService) shouldRecordDraftFailure(job queue.Job, err error) bool {
+	if s == nil || s.pool == nil {
+		return false
+	}
+	var p generateDraftPayload
+	if jerr := json.Unmarshal(job.Payload, &p); jerr != nil || p.ConversationID == uuid.Nil {
+		return false
+	}
+	if queue.IsPermanent(err) {
+		return true
+	}
+	maxAttempts := job.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = queue.DefaultMaxAttempts
+	}
+	return job.Attempts >= maxAttempts
+}
+
+// recordDraftFailed persists one urgent "Reply to this guest" item per
+// conversation outside the failing job transaction.
+func (s *PGMessagingService) recordDraftFailed(ctx context.Context, job queue.Job, cause error) error {
+	var p generateDraftPayload
+	if err := json.Unmarshal(job.Payload, &p); err != nil {
+		return err
+	}
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return store.WithTenantTx(fctx, s.pool, job.TenantID, func(tx pgx.Tx) error {
+		var propertyID, reservationID pgtype.UUID
+		err := tx.QueryRow(fctx, `SELECT property_id, reservation_id FROM conversations WHERE tenant_id = $1 AND id = $2`,
+			job.TenantID, p.ConversationID).Scan(&propertyID, &reservationID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(fctx, `SELECT EXISTS(SELECT 1 FROM action_items
+			WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'draft_failed'
+			  AND status IN ('open', 'escalated'))`, job.TenantID, p.ConversationID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		details := "The AI draft could not be generated. Reply to this guest manually."
+		if cause != nil && cause.Error() != "" {
+			details += " Last error: " + truncateDraftCause(cause.Error())
+		}
+		_, err = tx.Exec(fctx, `
+			INSERT INTO action_items (tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
+			VALUES ($1, $2, $3, $4, 'draft_failed', 'Reply to this guest', $5, 'urgent', 'open')`,
+			job.TenantID, p.ConversationID, reservationID, propertyID, details)
+		return err
+	})
+}
+
+func truncateDraftCause(s string) string {
+	if len(s) > 300 {
+		return s[:300]
+	}
+	return s
+}
+
+func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.Tx, job queue.Job) error {
 	var p generateDraftPayload
 	if err := json.Unmarshal(job.Payload, &p); err != nil {
 		return queue.Permanent(fmt.Errorf("workflow: parse draft job payload: %w", err))
@@ -596,6 +675,14 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 	if err != nil {
 		return fmt.Errorf("workflow: insert draft: %w", err)
 	}
+	// A newer draft supersedes older unsent drafts of this conversation:
+	// they can no longer be approved or sent.
+	if _, err := tx.Exec(ctx, `
+		UPDATE drafts SET status = 'rejected', updated_at = now()
+		WHERE tenant_id = $1 AND conversation_id = $2 AND id <> $3 AND status IN ('draft', 'approved')`,
+		job.TenantID, p.ConversationID, draftID); err != nil {
+		return fmt.Errorf("workflow: supersede older drafts: %w", err)
+	}
 
 	if escalated {
 		if _, err := tx.Exec(ctx, `UPDATE conversations SET status = 'escalated' WHERE tenant_id = $1 AND id = $2`,
@@ -603,24 +690,41 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 			return fmt.Errorf("workflow: escalate conversation: %w", err)
 		}
 		var exists bool
-		err := tx.QueryRow(ctx, `
-			SELECT EXISTS(SELECT 1 FROM action_items
-				WHERE tenant_id = $1 AND conversation_id = $2
-				  AND kind IN ('escalated', 'escalation', 'escalate')
-				  AND status IN ('open', 'escalated'))`,
-			job.TenantID, p.ConversationID).Scan(&exists)
+		if escalationCategory != "" {
+			// Reuse only an item for the same category. Category is in
+			// details (this path) or the title (tools path); legacy rows
+			// with neither encoding keep matching.
+			err = tx.QueryRow(ctx, `
+				SELECT EXISTS(SELECT 1 FROM action_items
+					WHERE tenant_id = $1 AND conversation_id = $2
+					  AND kind IN ('escalated', 'escalation', 'escalate')
+					  AND status IN ('open', 'escalated')
+					  AND (details = $3 OR title = 'Escalated: ' || $3
+					    OR (details = '' AND title NOT LIKE 'Escalated: %')))`,
+				job.TenantID, p.ConversationID, escalationCategory).Scan(&exists)
+		} else {
+			err = tx.QueryRow(ctx, `
+				SELECT EXISTS(SELECT 1 FROM action_items
+					WHERE tenant_id = $1 AND conversation_id = $2
+					  AND kind IN ('escalated', 'escalation', 'escalate')
+					  AND status IN ('open', 'escalated'))`,
+				job.TenantID, p.ConversationID).Scan(&exists)
+		}
 		if err != nil {
 			return fmt.Errorf("workflow: check escalated action item: %w", err)
 		}
 		if !exists {
 			details := escalationCategory
+			title := "Escalated conversation"
 			if details == "" {
 				details = "AI escalation"
+			} else {
+				title = "Escalated: " + escalationCategory
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO action_items (tenant_id, conversation_id, reservation_id, property_id, kind, title, details, priority, status)
-				VALUES ($1, $2, $3, $4, 'escalated', 'Escalated conversation', $5, 'urgent', 'open')`,
-				job.TenantID, p.ConversationID, reservationID, propertyID, details); err != nil {
+				VALUES ($1, $2, $3, $4, 'escalated', $6, $5, 'urgent', 'open')`,
+				job.TenantID, p.ConversationID, reservationID, propertyID, details, title); err != nil {
 				return fmt.Errorf("workflow: insert escalated action item: %w", err)
 			}
 		}
@@ -639,7 +743,8 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 
 	// Autopilot gate: escalated or guardrail-blocked drafts never auto-send,
 	// and a conversation with any open escalation stays manual.
-	autopilotAllowed := autopilotEnabled && !escalated && turnRes.Guardrail.Allowed && conversationStatus != "escalated"
+	autopilotAllowed := autopilotEnabled && !escalated && turnRes.Guardrail.Allowed && conversationStatus != "escalated" &&
+		ai.HasEscalationCoverage(guestLanguage)
 	if autopilotAllowed {
 		var openEscalation bool
 		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
@@ -806,6 +911,22 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 	}
 	if status == events.MessageSent {
 		return nil
+	}
+	// A draft superseded by a newer draft must not be delivered.
+	if p.DraftID != uuid.Nil {
+		var draftStatus string
+		err := tx.QueryRow(ctx, `SELECT status FROM drafts WHERE tenant_id = $1 AND id = $2`,
+			job.TenantID, p.DraftID).Scan(&draftStatus)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("workflow: load linked draft: %w", err)
+		}
+		if err == nil && draftStatus == events.DraftRejected {
+			if _, err := tx.Exec(ctx, `UPDATE messages SET status = 'failed'
+				WHERE tenant_id = $1 AND id = $2`, job.TenantID, p.MessageID); err != nil {
+				return fmt.Errorf("workflow: fail superseded send: %w", err)
+			}
+			return nil
+		}
 	}
 
 	providerName := ""

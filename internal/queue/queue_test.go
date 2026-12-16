@@ -433,8 +433,8 @@ func TestPoolMaxConnsFloorSupportsNestedWorkerTx(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer pool.Close()
-		if got := pool.Config().MaxConns; got < 10 {
-			t.Fatalf("pool MaxConns = %d, want floor >= 10", got)
+		if got := pool.Config().MaxConns; got < 24 {
+			t.Fatalf("pool MaxConns = %d, want floor >= 24 (concurrent draft workers)", got)
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
 		defer cancel()
@@ -505,4 +505,30 @@ func TestRequeueDead(t *testing.T) {
 			t.Fatal("RequeueDead = true for a completed job, want false")
 		}
 	})
+}
+
+// Review 3: draft jobs retry over minutes, not seconds, so a short AI
+// outage does not dead-letter the draft before the provider recovers.
+func TestDraftRetryBackoffIsLong(t *testing.T) {
+	got := []time.Duration{
+		queue.DraftRetryBackoff(1),
+		queue.DraftRetryBackoff(2),
+		queue.DraftRetryBackoff(3),
+		queue.DraftRetryBackoff(4),
+	}
+	for i, d := range got {
+		if d < 30*time.Second {
+			t.Errorf("DraftRetryBackoff(%d) = %s, want at least 30s", i+1, d)
+		}
+		if i > 0 && d <= got[i-1] {
+			t.Errorf("DraftRetryBackoff not increasing: %v", got)
+		}
+	}
+	var total time.Duration
+	for _, d := range got {
+		total += d
+	}
+	if total < 3*time.Minute {
+		t.Errorf("total draft backoff before last attempt = %s, want at least 3m", total)
+	}
 }

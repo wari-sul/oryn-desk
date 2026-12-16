@@ -183,6 +183,13 @@ func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uu
 		pc.AccessInstructions = inst
 	}
 	pc.HouseRules = extractHouseRules(pc.Knowledge)
+	if !pc.AccessEligible {
+		// Secrets typed into SOP/check-in notes must not travel with the
+		// context to the AI for a guest outside the access window.
+		secrets := []string{doorCode, wifiPassword, wifiName}
+		RedactKnowledgeBundle(&pc.Knowledge, secrets)
+		pc.HouseRules = RedactAccessSecrets(pc.HouseRules, secrets)
+	}
 	return pc, nil
 }
 

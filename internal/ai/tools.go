@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -65,7 +67,7 @@ func (e *ToolExecutor) Execute(ctx context.Context, call ToolCall) (string, erro
 // EnsureEscalated creates the escalated action item if the escalate tool
 // has not already done so (non-sandbox only).
 func (e *ToolExecutor) EnsureEscalated(ctx context.Context, category, reason string) (string, error) {
-	if e.ToolEscalated && e.DBEscalated {
+	if e.ToolEscalated && e.DBEscalated && e.EscalationCategory == category {
 		return `{"ok":true,"already_escalated":true}`, nil
 	}
 	if e.req.Sandbox || e.pool == nil {
@@ -89,24 +91,27 @@ func (e *ToolExecutor) getReservation(ctx context.Context, _ ToolCall) (string, 
 			"check_in_time": c.CheckInTime, "check_out_time": c.CheckOutTime,
 			"total_amount": c.TotalAmount, "currency": c.Currency,
 		}
+		if strings.TrimSpace(c.Timezone) != "" {
+			out["timezone"] = c.Timezone
+		}
 		if c.CheckIn != nil {
-			out["check_in"] = c.CheckIn.Format("2006-01-02 15:04")
+			out["check_in"] = formatInPropertyTZ(*c.CheckIn, c.Timezone)
 		}
 		if c.CheckOut != nil {
-			out["check_out"] = c.CheckOut.Format("2006-01-02 15:04")
+			out["check_out"] = formatInPropertyTZ(*c.CheckOut, c.Timezone)
 		}
 		return mustJSONString(out), nil
 	}
 	var output string
 	err := store.WithTenantTx(ctx, e.pool, e.req.TenantID, func(tx pgx.Tx) error {
-		var status, total, currency, checkInTime, checkOutTime string
-		var checkIn, checkOut *string
+		var status, total, currency, checkInTime, checkOutTime, tz string
+		var checkIn, checkOut *time.Time
 		row := e.reservationRow(ctx, tx)
 		if row == nil {
 			output = `{"ok":false,"error":"reservation not found"}`
 			return nil
 		}
-		if err := row.Scan(&status, &total, &currency, &checkInTime, &checkOutTime, &checkIn, &checkOut); err != nil {
+		if err := row.Scan(&status, &total, &currency, &checkInTime, &checkOutTime, &tz, &checkIn, &checkOut); err != nil {
 			if err == pgx.ErrNoRows {
 				output = `{"ok":false,"error":"reservation not found"}`
 				return nil
@@ -117,11 +122,14 @@ func (e *ToolExecutor) getReservation(ctx context.Context, _ ToolCall) (string, 
 			"ok": true, "status": status, "total_amount": total, "currency": currency,
 			"check_in_time": checkInTime, "check_out_time": checkOutTime,
 		}
+		if strings.TrimSpace(tz) != "" {
+			out["timezone"] = tz
+		}
 		if checkIn != nil {
-			out["check_in"] = *checkIn
+			out["check_in"] = formatInPropertyTZ(*checkIn, tz)
 		}
 		if checkOut != nil {
-			out["check_out"] = *checkOut
+			out["check_out"] = formatInPropertyTZ(*checkOut, tz)
 		}
 		output = mustJSONString(out)
 		return nil
@@ -131,7 +139,7 @@ func (e *ToolExecutor) getReservation(ctx context.Context, _ ToolCall) (string, 
 
 func (e *ToolExecutor) reservationRow(ctx context.Context, tx pgx.Tx) pgx.Row {
 	q := `SELECT r.status, r.total_amount::text, r.currency, p.check_in_time, p.check_out_time,
-		to_char(r.check_in AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI'), to_char(r.check_out AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')
+		p.timezone, r.check_in, r.check_out
 		FROM reservations r JOIN properties p ON p.tenant_id = r.tenant_id AND p.id = r.property_id`
 	if e.req.ConversationID != uuid.Nil {
 		return tx.QueryRow(ctx, q+` JOIN conversations c ON c.tenant_id = r.tenant_id AND c.reservation_id = r.id WHERE c.id = $1`, e.req.ConversationID)
@@ -238,20 +246,27 @@ func (e *ToolExecutor) escalate(ctx context.Context, call ToolCall) (string, err
 		}
 		var existing uuid.UUID
 		var err error
+		// Reuse only an item for the same category. Category is stored in
+		// the title ("Escalated: <cat>") by this path and in details by the
+		// workflow path; legacy rows with neither encoding keep matching.
+		sameCategory := `AND (details = $3 OR title = 'Escalated: ' || $3
+			OR (details = '' AND title NOT LIKE 'Escalated: %'))`
 		if e.req.ConversationID != uuid.Nil {
 			err = tx.QueryRow(ctx, `SELECT id FROM action_items
 				WHERE tenant_id = $1 AND conversation_id = $2
 				  AND kind IN ('escalated', 'escalation', 'escalate')
-				  AND status IN ('open', 'escalated')
-				ORDER BY created_at ASC, id ASC LIMIT 1`, e.req.TenantID, e.req.ConversationID).Scan(&existing)
+				  AND status IN ('open', 'escalated') `+sameCategory+`
+				ORDER BY created_at ASC, id ASC LIMIT 1`, e.req.TenantID, e.req.ConversationID, category).Scan(&existing)
 		} else {
 			err = tx.QueryRow(ctx, `SELECT id FROM action_items
 				WHERE tenant_id = $1 AND conversation_id IS NULL
 				  AND property_id IS NOT DISTINCT FROM $2
 				  AND kind IN ('escalated', 'escalation', 'escalate')
 				  AND status IN ('open', 'escalated')
+				  AND (details = $3 OR title = 'Escalated: ' || $3
+				    OR (details = '' AND title NOT LIKE 'Escalated: %'))
 				ORDER BY created_at ASC, id ASC LIMIT 1`,
-				e.req.TenantID, nullableUUID(e.req.Context.PropertyID)).Scan(&existing)
+				e.req.TenantID, nullableUUID(e.req.Context.PropertyID), category).Scan(&existing)
 		}
 		switch {
 		case err == nil:
