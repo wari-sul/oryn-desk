@@ -18,6 +18,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/config"
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
@@ -399,6 +400,9 @@ func (m *mockTestChat) CreateTestBooking(_ context.Context, tenantID, _ uuid.UUI
 	if in.Status != "inquiry" && in.Status != "confirmed" {
 		return workflow.CreatedTestBooking{}, workflow.ErrValidation
 	}
+	if _, ok := channels.Canonical(in.Channel); !ok {
+		return workflow.CreatedTestBooking{}, workflow.ErrValidation
+	}
 	m.created = append(m.created, in)
 	return workflow.CreatedTestBooking{
 		LinkID: uuid.New(), ConversationID: testConvID, Token: validTestToken,
@@ -740,7 +744,7 @@ func TestPropertyDetail(t *testing.T) {
 				"Questions matching these wait for your approval",
 				"Always comes to you", "Complaints", "Refunds",
 			}},
-			{"/simulate", []string{"test-links", "Simulate as guest"}},
+			{"/simulate", []string{"test-links", "Simulate as", "Simulate as Airbnb guest", "Airbnb", "Booking.com", "Vrbo", "Marriott", "Expedia", "Direct"}},
 			{"/details", []string{"Save details", "Archive property", "cannot be undone"}},
 		}
 		for _, tc := range cases {
@@ -1316,25 +1320,31 @@ func TestTestBookingAndRevoke(t *testing.T) {
 	base := "/properties/" + testPropID.String()
 
 	bookingForm := url.Values{
+		"channel":    {"booking"},
 		"guest_name": {"Test Guest"}, "guest_phone": {"+1 555 0100"},
 		"check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
 		"status": {"inquiry"}, "language": {"en"},
 	}
 
-	t.Run("inquiry shows the link once without warnings", func(t *testing.T) {
+	t.Run("inquiry shows the access code and guest sign-in address once without warnings", func(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, bookingForm))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("booking = %d body=%s", rec.Code, rec.Body.String())
 		}
 		body := rec.Body.String()
-		if !strings.Contains(body, "/t/"+validTestToken) || !strings.Contains(body, "Copy") {
-			t.Fatalf("one-time link with copy button missing")
+		for _, want := range []string{validTestToken, "Copy", "/guest", "Booking.com"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("one-time code box missing %q", want)
+			}
+		}
+		if strings.Contains(body, "/t/"+validTestToken) {
+			t.Fatalf("simulate result must not show legacy /t/ token path")
 		}
 		if strings.Contains(body, "real Wi-Fi password") {
 			t.Fatalf("inquiry must not carry the confirmed warning")
 		}
-		if len(h.testchat.created) != 1 || h.testchat.created[0].GuestName != "Test Guest" {
+		if len(h.testchat.created) != 1 || h.testchat.created[0].GuestName != "Test Guest" || h.testchat.created[0].Channel != "booking" {
 			t.Fatalf("created = %+v", h.testchat.created)
 		}
 	})
@@ -1342,7 +1352,7 @@ func TestTestBookingAndRevoke(t *testing.T) {
 	t.Run("confirmed warns about real credentials", func(t *testing.T) {
 		h := newPropsHarness(t)
 		form := url.Values{
-			"guest_name": {"Test Guest"}, "check_in": {"2026-06-20T15:00"},
+			"channel": {"airbnb"}, "guest_name": {"Test Guest"}, "check_in": {"2026-06-20T15:00"},
 			"check_out": {"2026-06-22T11:00"}, "status": {"confirmed"},
 		}
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, form))
@@ -1354,16 +1364,28 @@ func TestTestBookingAndRevoke(t *testing.T) {
 	t.Run("bad input is a 400", func(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
-			"guest_name": {"  "}, "check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
+			"channel": {"airbnb"}, "guest_name": {"  "}, "check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
 		}))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("empty name = %d, want 400", rec.Code)
 		}
 		rec = serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
-			"guest_name": {"T"}, "check_in": {"not-a-date"}, "check_out": {"2026-06-22T11:00"},
+			"channel": {"airbnb"}, "guest_name": {"T"}, "check_in": {"not-a-date"}, "check_out": {"2026-06-22T11:00"},
 		}))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("bad date = %d, want 400", rec.Code)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
+			"guest_name": {"T"}, "check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
+		}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("missing channel = %d, want 400", rec.Code)
+		}
+		rec = serveRequest(h, authedRequest(t, "POST", base+"/test-links", owner, url.Values{
+			"channel": {"carrier_pigeon"}, "guest_name": {"T"}, "check_in": {"2026-06-20T15:00"}, "check_out": {"2026-06-22T11:00"},
+		}))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid channel = %d, want 400", rec.Code)
 		}
 	})
 

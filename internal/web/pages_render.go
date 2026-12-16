@@ -70,6 +70,7 @@ type dashboardData struct {
 	TestLinks        []workflow.TestLinkView
 	HoldTopicOptions []holdTopicOption
 	HoldTopicLabels  []string
+	ChannelOptions   []channelOption
 
 	// ActionTimezones maps action item IDs to their property time zone
 	// so item times render in the property zone, never bare UTC (#30).
@@ -146,11 +147,19 @@ type holdTopicOption struct {
 	Checked bool
 }
 
-// testBookingResult is the one-time private guest link for a test booking.
+// channelOption renders one booking channel in the Simulate tab selector.
+type channelOption struct {
+	Value string
+	Label string
+}
+
+// testBookingResult is the one-time guest access code and /guest sign-in URL.
 type testBookingResult struct {
-	URL       string
-	Status    string
-	ExpiresAt time.Time
+	Code         string
+	GuestURL     string
+	ChannelLabel string
+	Status       string
+	ExpiresAt    time.Time
 }
 
 // Memberships lets layout.html render on the legacy pageData path (login/home).

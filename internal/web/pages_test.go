@@ -634,7 +634,7 @@ func TestDashboardPagesRender(t *testing.T) {
 		{"/properties/" + testPropID.String(), "Earlier form"},
 		{"/properties/" + testPropID.String() + "/access", "wifi_password"},
 		{"/properties/" + testPropID.String() + "/replies", "Draft for me to review"},
-		{"/properties/" + testPropID.String() + "/simulate", "Simulate as guest"},
+		{"/properties/" + testPropID.String() + "/simulate", "Simulate as Airbnb guest"},
 		{"/properties/" + testPropID.String() + "/details", "Archive property"},
 		{"/action-items", "Check bathroom damage"},
 		{"/action-items?filter=all", "Old resolved item"},

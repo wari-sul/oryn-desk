@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/properties"
@@ -915,12 +916,18 @@ func (s *Server) testBookingCreate(w http.ResponseWriter, r *http.Request) {
 	if status == "" {
 		status = "inquiry"
 	}
+	channelName, ok := channels.Canonical(r.FormValue("channel"))
+	if !ok {
+		http.Error(w, "channel is required", http.StatusBadRequest)
+		return
+	}
 	created, err := s.testchat.CreateTestBooking(r.Context(), p.TenantID, p.UserID, workflow.CreateTestBookingInput{
 		PropertyID: id,
 		GuestName:  strings.TrimSpace(r.FormValue("guest_name")),
 		GuestPhone: strings.TrimSpace(r.FormValue("guest_phone")),
 		GuestEmail: strings.TrimSpace(r.FormValue("guest_email")),
 		Language:   validLanguage(r.FormValue("language")),
+		Channel:    channelName,
 		CheckIn:    checkIn.UTC(),
 		CheckOut:   checkOut.UTC(),
 		Status:     status,
@@ -939,9 +946,11 @@ func (s *Server) testBookingCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data.TestBooking = &testBookingResult{
-		URL:       guestLinkURL(r, created.Token),
-		Status:    created.Status,
-		ExpiresAt: created.ExpiresAt,
+		Code:         created.Token,
+		GuestURL:     guestSignInURL(r),
+		ChannelLabel: channels.Label(channelName),
+		Status:       created.Status,
+		ExpiresAt:    created.ExpiresAt,
 	}
 	s.renderDashboard(w, r, "property_detail.html", *data)
 }
@@ -972,8 +981,12 @@ func (s *Server) testLinkRevoke(w http.ResponseWriter, r *http.Request) {
 	s.postSuccess(w, r, "/inbox/"+convID.String(), "inbox_main", data)
 }
 
-// guestLinkURL builds the absolute private link for one secret token.
-func guestLinkURL(r *http.Request, token string) string {
+// guestSignInURL builds the guest sign-in address (/guest).
+func guestSignInURL(r *http.Request) string {
+	host := strings.TrimSpace(r.Host)
+	if host == "" {
+		return "/guest"
+	}
 	scheme := "http"
 	if r.TLS != nil {
 		scheme = "https"
@@ -981,7 +994,7 @@ func guestLinkURL(r *http.Request, token string) string {
 	if v := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); v != "" {
 		scheme = strings.ToLower(strings.Split(v, ",")[0])
 	}
-	return scheme + "://" + strings.TrimSpace(r.Host) + "/t/" + token
+	return scheme + "://" + host + "/guest"
 }
 
 // parseLocalDateTime reads a datetime-local value in the property zone.
@@ -1087,6 +1100,7 @@ func (s *Server) propertyDetailDataForTab(r *http.Request, p *Principal, id uuid
 		SuggestedTopics:  suggestedTopicNames,
 		HoldTopicOptions: buildHoldTopicOptions(view.HoldTopics),
 		HoldTopicLabels:  holdTopicLabels(view.HoldTopics),
+		ChannelOptions:   buildChannelOptions(),
 	}
 
 	var allLegacy []legacyKnowledgeView
@@ -1121,6 +1135,18 @@ func (s *Server) propertyDetailDataForTab(r *http.Request, p *Principal, id uuid
 		data.LegacyKnowledge = allLegacy
 	}
 	return &data, nil
+}
+
+func buildChannelOptions() []channelOption {
+	supported := channels.Supported()
+	opts := make([]channelOption, 0, len(supported))
+	for _, key := range supported {
+		opts = append(opts, channelOption{
+			Value: key,
+			Label: channels.Label(key),
+		})
+	}
+	return opts
 }
 
 func buildHoldTopicOptions(selected []string) []holdTopicOption {
