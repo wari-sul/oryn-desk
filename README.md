@@ -21,11 +21,13 @@
 
 ## Status
 
-MVP built and deployed on Coolify staging: https://oryn-desk.orpheusai.app
+**Mock-PMS pilot release candidate** deployed on Coolify staging: https://oryn-desk.orpheusai.app
 
-Implemented: real DB auth with argon2id, server-side sessions, CSRF and owner/manager/agent roles; forced RLS with tested tenant isolation; Mock PMS adapter with signed webhook ingestion and polling reconcile; per-property knowledge base; grounded AI drafts with deterministic fake and OpenAI-compatible providers; code-enforced hard escalations and access-window gate; ungrounded numeric/time/price/code guardrail; host inbox with edit/approve/reject/send, action items, autopilot toggle, settings, audit log, and sandbox eval; PG19/pgvector Compose service with one-shot migrate as non-superuser owner and runtime role; GitHub Actions static, race tests, e2e smoke, and GHCR image publishing.
+Implemented: real DB auth with argon2id, server-side sessions, CSRF and owner/manager/agent roles; forced RLS with tested tenant isolation; Mock PMS adapter with signed webhook ingestion and polling reconcile; per-property knowledge base; grounded AI drafts with deterministic fake and OpenAI-compatible providers; code-enforced hard escalations and access-window gate; claim-aware numeric/time/price/code guardrail; host inbox with edit/approve/reject/send, failed-send visibility, action items, autopilot toggle, settings, audit log, and sandbox eval; Tabler dashboard with persistent dark mode; PG19/pgvector Compose service with one-shot migrate as non-superuser owner and pinned runtime role; GitHub Actions static, race tests, e2e smoke, and GHCR image publishing.
 
-Staging now runs real DeepSeek (`deepseek-flash` with thinking mode enabled at `high` effort; `LLM_THINKING` / `LLM_REASONING_EFFORT` env controls) and passes the full live webhook -> draft -> approve/send -> escalation -> eval smoke. Deferred or P1: Hostaway adapter, S3 backup destination attach, and restore drill execution. See `docs/DESIGN.md`, `docs/DEPLOY.md`, `docs/EVAL.md`, and `docs/EVIDENCE.md` for architecture, deployment, eval, and raw verification evidence.
+PRC hardening added login rate limiting and Argon2 concurrency bounds, credential RBAC and redaction, trusted-proxy client IP handling, security headers/CSP/no-store, body and server timeouts, htmx 4 error handling and panic/500 logging, fail-closed production config validation with production seed refusal, required pinned image, tenant host tone inheritance, property knowledge uniqueness migration, webhook/sync conversation routing, pre-LLM hard escalation persistence, escalation-safe autopilot, and send-failure action items with retry.
+
+Staging runs real DeepSeek (`deepseek-flash` with thinking mode enabled at `high` effort; `LLM_THINKING` / `LLM_REASONING_EFFORT` env controls) and passes the tightened live webhook -> draft -> approve/send -> escalation -> eval smoke. Before calling it production-ready: Hostaway adapter (P1), first-tenant onboarding/bootstrap path because production seed is refused, off-host `pg_dump` schedule plus executed restore drill, metrics emission (registered but not yet incremented), and expired-session cleanup. See `docs/DESIGN.md`, `docs/DEPLOY.md`, `docs/EVAL.md`, and `docs/EVIDENCE.md` for architecture, deployment, eval, and raw verification evidence.
 
 ## Quick start
 
