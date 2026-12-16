@@ -157,10 +157,10 @@ func Seed(ctx context.Context, conn *pgx.Conn, opts SeedOptions) error {
 			  VALUES ($1, $2, 'guest-b1', 'Alpine Guest', 'guest-b@example.com', 'en') ON CONFLICT DO NOTHING`,
 				[]any{SeedTenantBGuestID, SeedTenantB}},
 			{`INSERT INTO reservations (id, tenant_id, property_id, guest_id, external_id, status, check_in, check_out, source, total_amount, currency, guest_count)
-			  VALUES ($1, $2, $3, $4, 'res-b1', 'confirmed', $5, $6, 'mock', 310.00, 'USD', 2) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, 'res-b1', 'confirmed', $5, $6, 'vrbo', 310.00, 'USD', 2) ON CONFLICT DO NOTHING`,
 				[]any{SeedTenantBReservationID, SeedTenantB, SeedTenantBPropertyID, SeedTenantBGuestID, now.Add(48 * time.Hour), now.Add(96 * time.Hour)}},
 			{`INSERT INTO conversations (id, tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status, last_message_at)
-			  VALUES ($1, $2, $3, $4, $5, $6, 'thread-b1', 'mock', 'open', $7) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, $5, $6, 'thread-b1', 'vrbo', 'open', $7) ON CONFLICT DO NOTHING`,
 				[]any{SeedTenantBConversationID, SeedTenantB, SeedTenantBPropertyID, SeedTenantBGuestID, SeedTenantBReservationID, SeedTenantBIntegrationID, now}},
 			{`INSERT INTO messages (id, tenant_id, conversation_id, external_id, direction, author, body, language, status, sent_at)
 			  VALUES ($1, $2, $3, 'msg-b1', 'inbound', 'guest', 'Hi! Can we arrive early?', 'en', 'received', $4) ON CONFLICT DO NOTHING`,
@@ -241,19 +241,19 @@ func Seed(ctx context.Context, conn *pgx.Conn, opts SeedOptions) error {
 				[]any{SeedGuest2ID, SeedTenantA}},
 			// res-1 is inside the 24h pre-check-in window; res-2 is outside it.
 			{`INSERT INTO reservations (id, tenant_id, property_id, guest_id, external_id, status, check_in, check_out, source, total_amount, currency, guest_count)
-			  VALUES ($1, $2, $3, $4, 'res-1', 'confirmed', $5, $6, 'mock', 450.00, 'USD', 2) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, 'res-1', 'confirmed', $5, $6, 'airbnb', 450.00, 'USD', 2) ON CONFLICT DO NOTHING`,
 				[]any{SeedReservationID, SeedTenantA, SeedPropertyID, SeedGuestID, now.Add(6 * time.Hour), now.Add(72 * time.Hour)}},
 			{`INSERT INTO reservations (id, tenant_id, property_id, guest_id, external_id, status, check_in, check_out, source, total_amount, currency, guest_count)
-			  VALUES ($1, $2, $3, $4, 'res-2', 'confirmed', $5, $6, 'mock', 890.00, 'USD', 4) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, 'res-2', 'confirmed', $5, $6, 'booking', 890.00, 'USD', 4) ON CONFLICT DO NOTHING`,
 				[]any{SeedReservation2ID, SeedTenantA, SeedProperty2ID, SeedGuest2ID, now.Add(14 * 24 * time.Hour), now.Add(17 * 24 * time.Hour)}},
 			{`INSERT INTO reservations (id, tenant_id, property_id, guest_id, external_id, status, check_in, check_out, source, total_amount, currency, guest_count)
-			  VALUES ($1, $2, $3, $4, 'res-3', 'inquiry', $5, $6, 'mock', 320.00, 'USD', 2) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, 'res-3', 'inquiry', $5, $6, 'direct', 320.00, 'USD', 2) ON CONFLICT DO NOTHING`,
 				[]any{SeedReservation3ID, SeedTenantA, SeedPropertyID, SeedGuest2ID, now.Add(3 * 24 * time.Hour), now.Add(5 * 24 * time.Hour)}},
 			{`INSERT INTO conversations (id, tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status, last_message_at)
-			  VALUES ($1, $2, $3, $4, $5, $6, 'thread-1', 'mock', 'open', $7) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, $5, $6, 'thread-1', 'airbnb', 'open', $7) ON CONFLICT DO NOTHING`,
 				[]any{SeedConversationID, SeedTenantA, SeedPropertyID, SeedGuestID, SeedReservationID, SeedIntegrationID, now}},
 			{`INSERT INTO conversations (id, tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status, last_message_at)
-			  VALUES ($1, $2, $3, $4, $5, $6, 'thread-2', 'mock', 'open', $7) ON CONFLICT DO NOTHING`,
+			  VALUES ($1, $2, $3, $4, $5, $6, 'thread-2', 'booking', 'open', $7) ON CONFLICT DO NOTHING`,
 				[]any{SeedConversation2ID, SeedTenantA, SeedProperty2ID, SeedGuest2ID, SeedReservation2ID, SeedIntegrationID, now}},
 			{`INSERT INTO messages (id, tenant_id, conversation_id, external_id, direction, author, body, language, status, sent_at)
 			  VALUES ($1, $2, $3, 'msg-1', 'inbound', 'guest', 'Hi! What time is check-in and where do we park?', 'en', 'received', $4) ON CONFLICT DO NOTHING`,

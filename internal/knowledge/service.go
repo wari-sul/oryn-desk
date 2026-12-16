@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/store"
 )
 
@@ -150,13 +151,13 @@ func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uu
 			       p.pre_checkin_window_hours,
 			       COALESCE(NULLIF(p.host_tone, ''), NULLIF(t.settings->>'host_tone', ''), 'warm_professional'),
 			       p.wifi_name, p.wifi_password, p.door_code, p.access_instructions,
-			       p.door_code_mode, p.archived_at, p.ai_replies_enabled, p.reply_instructions
+			       p.door_code_mode, p.archived_at, p.ai_replies_enabled, p.reply_instructions, p.hold_topics
 			FROM properties p
 			JOIN tenants t ON t.id = p.tenant_id
 			WHERE p.tenant_id = $1 AND p.id = $2`, tenantID, propertyID).
 			Scan(&pc.PropertyName, &pc.PropertyAddress, &pc.Timezone, &pc.CheckInTime, &pc.CheckOutTime,
 				&windowHours, &pc.HostTone, &wifiName, &wifiPassword, &doorCode, &inst,
-				&doorCodeMode, &archivedAt, &pc.AIRepliesEnabled, &pc.ReplyInstructions)
+				&doorCodeMode, &archivedAt, &pc.AIRepliesEnabled, &pc.ReplyInstructions, &pc.HoldTopics)
 		if err != nil {
 			return fmt.Errorf("knowledge: load property: %w", err)
 		}
@@ -176,21 +177,43 @@ func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uu
 		bundle.Items = items
 		pc.Knowledge = bundle
 		if reservationID != nil {
-			var totalAmount string
+			var totalAmount, reservationSource string
 			err := tx.QueryRow(ctx, `
-				SELECT r.status, r.check_in, r.check_out, r.total_amount::text, r.currency, g.name, g.language, g.phone
+				SELECT r.status, r.check_in, r.check_out, r.total_amount::text, r.currency, r.source, g.name, g.language, g.phone
 				FROM reservations r
 				JOIN guests g ON g.tenant_id = r.tenant_id AND g.id = r.guest_id
 				WHERE r.tenant_id = $1 AND r.id = $2 AND r.property_id = $3`, tenantID, *reservationID, propertyID).
-				Scan(&resStatus, &checkIn, &checkOut, &totalAmount, &pc.Currency, &pc.GuestName, &pc.GuestLanguage, &guestPhone)
+				Scan(&resStatus, &checkIn, &checkOut, &totalAmount, &pc.Currency, &reservationSource, &pc.GuestName, &pc.GuestLanguage, &guestPhone)
 			if err == nil {
 				resFound = true
 				pc.ReservationStatus = resStatus
 				pc.CheckIn = checkIn
 				pc.CheckOut = checkOut
 				pc.TotalAmount = totalAmount
+				if c, ok := channels.Canonical(reservationSource); ok {
+					pc.Channel = c
+				} else if src := channels.Normalize(reservationSource); src != "" {
+					pc.Channel = src
+				}
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("knowledge: load reservation: %w", err)
+			}
+		}
+		if reservationID != nil {
+			var conversationChannel string
+			err := tx.QueryRow(ctx, `
+				SELECT channel FROM conversations
+				WHERE tenant_id = $1 AND reservation_id = $2
+				ORDER BY last_message_at DESC NULLS LAST, created_at DESC, id DESC
+				LIMIT 1`, tenantID, *reservationID).Scan(&conversationChannel)
+			if err == nil {
+				if c, ok := channels.Canonical(conversationChannel); ok {
+					pc.Channel = c
+				} else if pc.Channel == "" {
+					pc.Channel = channels.Normalize(conversationChannel)
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("knowledge: load reservation conversation channel: %w", err)
 			}
 		}
 		return nil

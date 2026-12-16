@@ -21,7 +21,7 @@ One Go binary (`cmd/oryn-desk`) with subcommands `serve`, `worker`, `migrate`, `
 
 Every tenant table has `tenant_id uuid NOT NULL`, RLS enabled and forced, a single `tenant_isolation` policy on `nullif(current_setting('app.tenant_id', true), '')::uuid`, `UNIQUE (tenant_id, id)` on parents, and composite foreign keys `(tenant_id, parent_id)` so cross-tenant links are impossible at the schema level.
 
-Tables: `tenants`, `users` (non-tenant, zero app grants), `memberships`, `sessions`, `integrations`, `properties`, `property_knowledge` (one row per tenant, property, and source), `guests`, `reservations`, `conversations`, `messages`, `drafts`, `action_items`, `ai_turns` (append-only for the app role), `audit_log` (append-only), `jobs`.
+Tables: `tenants`, `users` (non-tenant, zero app grants), `memberships`, `sessions`, `integrations`, `properties`, `property_knowledge` (one row per tenant, property, and source), `guests`, `reservations`, `conversations` (booking `channel` plus explicit `in_app_only` delivery marker), `messages`, `drafts`, `action_items`, `ai_turns` (append-only for the app role), `audit_log` (append-only), `test_chat_links` (hashed guest access codes), `jobs`.
 
 Cross-tenant access goes only through seven narrow SECURITY DEFINER functions owned by `oryn_desk_system` (`BYPASSRLS`, pinned `search_path`, EXECUTE revoked from PUBLIC): auth user/membership/session lookup, tenant member listing, integration resolution and active listing, and job claiming.
 
@@ -48,7 +48,10 @@ Contracts live in `interfaces.go`/`types.go` files; minimal stubs live in `stub.
 - Facts come from code, property knowledge, and reservation data only. Door codes, Wi-Fi credentials, and access details are released only for confirmed reservations inside the configured pre-check-in window (`PropertyContext.AccessEligible`).
 - Hard escalation categories (`complaint`, `damage`, `refund`, `safety`, `access_problem`) are enforced in code, not only in prompts.
 - A guardrail blocks ungrounded numeric, time, price, and code claims.
+- Booking channel reaches the prompt (`Booked via: Airbnb`). Channel-specific cancellation or fee knowledge applies only to the matching channel; unknown or unlisted channels defer to host confirmation. Access rules are unchanged.
+- Identity rules: the assistant introduces itself only as the host's automated assistant, never claims to be human, never names or denies an AI model or vendor, and declines unrelated requests. Host reply instructions cannot override identity, safety, access, escalation, or grounding rules.
 - Replies respect the guest language; every turn is logged to `ai_turns`.
+- Test-chat conversations carry a booking channel but are marked `in_app_only`, so approved replies mark sent in app and never call an external provider.
 
 ## Auth (L1)
 

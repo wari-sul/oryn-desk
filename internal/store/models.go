@@ -72,6 +72,7 @@ type Property struct {
 	ArchivedAt            *time.Time      `json:"archived_at,omitempty"`
 	AIRepliesEnabled      bool            `json:"ai_replies_enabled"`
 	ReplyInstructions     string          `json:"reply_instructions"`
+	HoldTopics            []string        `json:"hold_topics"`
 	HostTone              string          `json:"host_tone"`
 	WifiName              string          `json:"wifi_name"`
 	WifiPassword          string          `json:"-"`
@@ -135,6 +136,7 @@ type Conversation struct {
 	IntegrationID    *uuid.UUID `json:"integration_id,omitempty"`
 	ExternalThreadID *string    `json:"external_thread_id,omitempty"`
 	Channel          string     `json:"channel"`
+	InAppOnly        bool       `json:"in_app_only"`
 	Status           string     `json:"status"`
 	LastMessageAt    *time.Time `json:"last_message_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`

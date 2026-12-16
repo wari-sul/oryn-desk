@@ -80,6 +80,9 @@ type TurnResult struct {
 	Guardrail          GuardrailResult
 	Escalated          bool
 	EscalationCategory string
+	DetectedTopics     []string
+	HeldTopics         []string
+	HoldTopic          string
 	LatencyMs          int
 	PromptTokens       int
 	CompletionTokens   int
