@@ -319,33 +319,12 @@ func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx
 			return uuid.Nil, fmt.Errorf("workflow: find routed guest: %w", err)
 		}
 	}
-	if !propertyID.Valid && integrationID.Valid {
-		var pid uuid.UUID
-		err := tx.QueryRow(ctx, `
-			SELECT id FROM properties
-			WHERE tenant_id = $1 AND integration_id = $2
-			ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID, integrationID).Scan(&pid)
-		switch {
-		case err == nil:
-			propertyID = pgUUID(pid)
-		case errors.Is(err, pgx.ErrNoRows):
-		default:
-			return uuid.Nil, fmt.Errorf("workflow: find property: %w", err)
-		}
-	}
 	if !propertyID.Valid {
-		var pid uuid.UUID
-		err := tx.QueryRow(ctx, `
-			SELECT id FROM properties
-			WHERE tenant_id = $1
-			ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID).Scan(&pid)
-		switch {
-		case err == nil:
-			propertyID = pgUUID(pid)
-		case errors.Is(err, pgx.ErrNoRows):
-		default:
-			return uuid.Nil, fmt.Errorf("workflow: find property: %w", err)
+		pid, err := singlePropertyFallback(ctx, tx, tenantID, integrationID)
+		if err != nil {
+			return uuid.Nil, err
 		}
+		propertyID = pid
 	}
 	channel := ev.Provider
 	if channel == "" {
@@ -379,6 +358,40 @@ func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx
 		return uuid.Nil, fmt.Errorf("workflow: create conversation: %w", err)
 	}
 	return cid, nil
+}
+
+// singlePropertyFallback guesses a property only when the routing scope has
+// exactly one candidate. A valid integration narrows the scope to its
+// properties; otherwise the whole tenant is the scope. Ambiguous routing
+// stays NULL so a draft never uses another property's facts.
+func singlePropertyFallback(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, integrationID pgtype.UUID) (pgtype.UUID, error) {
+	query := `SELECT id FROM properties WHERE tenant_id = $1`
+	args := []any{tenantID}
+	if integrationID.Valid {
+		query += ` AND integration_id = $2`
+		args = append(args, integrationID)
+	}
+	query += ` ORDER BY created_at ASC, id ASC LIMIT 2`
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return pgtype.UUID{}, fmt.Errorf("workflow: find candidate property: %w", err)
+	}
+	defer rows.Close()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return pgtype.UUID{}, fmt.Errorf("workflow: scan candidate property: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return pgtype.UUID{}, fmt.Errorf("workflow: find candidate property: %w", err)
+	}
+	if len(ids) != 1 {
+		return pgtype.UUID{}, nil
+	}
+	return pgUUID(ids[0]), nil
 }
 
 func normalizeAuthor(a string) string {
@@ -474,13 +487,19 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 	}
 
 	var propertyID, reservationID pgtype.UUID
-	err := tx.QueryRow(ctx, `SELECT property_id, reservation_id FROM conversations WHERE tenant_id = $1 AND id = $2`,
-		job.TenantID, p.ConversationID).Scan(&propertyID, &reservationID)
+	var conversationStatus string
+	err := tx.QueryRow(ctx, `SELECT property_id, reservation_id, status FROM conversations WHERE tenant_id = $1 AND id = $2`,
+		job.TenantID, p.ConversationID).Scan(&propertyID, &reservationID, &conversationStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return queue.Permanent(fmt.Errorf("workflow: conversation %s not found", p.ConversationID))
 	}
 	if err != nil {
 		return fmt.Errorf("workflow: load conversation: %w", err)
+	}
+	if !propertyID.Valid {
+		// No safe property facts: surface routing to the host instead of
+		// drafting (and possibly sending) against another property.
+		return recordRoutingUnresolved(ctx, tx, job.TenantID, p.ConversationID)
 	}
 
 	var triggerBody, triggerLanguage string
@@ -618,8 +637,21 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 		}
 	}
 
-	// Autopilot gate: escalated or guardrail-blocked drafts never auto-send.
-	if autopilotEnabled && !escalated && turnRes.Guardrail.Allowed {
+	// Autopilot gate: escalated or guardrail-blocked drafts never auto-send,
+	// and a conversation with any open escalation stays manual.
+	autopilotAllowed := autopilotEnabled && !escalated && turnRes.Guardrail.Allowed && conversationStatus != "escalated"
+	if autopilotAllowed {
+		var openEscalation bool
+		err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
+			WHERE tenant_id = $1 AND conversation_id = $2
+			  AND kind IN ('escalated', 'escalation', 'escalate')
+			  AND status IN ('open', 'escalated'))`, job.TenantID, p.ConversationID).Scan(&openEscalation)
+		if err != nil {
+			return fmt.Errorf("workflow: check open escalation: %w", err)
+		}
+		autopilotAllowed = !openEscalation
+	}
+	if autopilotAllowed {
 		if _, err := tx.Exec(ctx, `UPDATE drafts SET status = 'approved', updated_at = now() WHERE tenant_id = $1 AND id = $2`,
 			job.TenantID, draftID); err != nil {
 			return fmt.Errorf("workflow: approve draft: %w", err)
@@ -656,6 +688,31 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 		if _, _, err := queue.Enqueue(ctx, tx, job.TenantID, events.JobSendMessage, payload, "send:"+draftID.String(), time.Time{}); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// recordRoutingUnresolved raises one host-visible item per conversation that
+// arrived without a resolvable property, then lets the draft job finish.
+func recordRoutingUnresolved(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID) error {
+	var exists bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM action_items
+		WHERE tenant_id = $1 AND conversation_id = $2
+		  AND kind = 'routing_unresolved' AND status IN ('open', 'escalated'))`,
+		tenantID, conversationID).Scan(&exists)
+	if err != nil {
+		return fmt.Errorf("workflow: check routing action item: %w", err)
+	}
+	if exists {
+		return nil
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO action_items (tenant_id, conversation_id, kind, title, details, priority, status)
+		VALUES ($1, $2, 'routing_unresolved', 'Conversation needs property routing',
+			'An inbound message could not be matched to a property. Set the property on this conversation, then reply.',
+			'high', 'open')`, tenantID, conversationID)
+	if err != nil {
+		return fmt.Errorf("workflow: insert routing action item: %w", err)
 	}
 	return nil
 }
@@ -762,14 +819,14 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 		providerName = "mock"
 	}
 	if s.registry == nil {
-		return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, errors.New("workflow: registry is nil"))
+		return s.deadLetterSend(ctx, job.TenantID, p.MessageID, errors.New("workflow: registry is nil"))
 	}
 	adapter, err := s.registry.Get(providerName)
 	if err != nil {
-		return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, fmt.Errorf("workflow: get adapter %q: %w", providerName, err))
+		return s.deadLetterSend(ctx, job.TenantID, p.MessageID, fmt.Errorf("workflow: get adapter %q: %w", providerName, err))
 	}
 	if adapter == nil {
-		return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, errors.New("workflow: adapter is nil"))
+		return s.deadLetterSend(ctx, job.TenantID, p.MessageID, errors.New("workflow: adapter is nil"))
 	}
 
 	sendKey := ""
@@ -800,7 +857,10 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 			return queue.Snooze(15 * time.Second)
 		}
 		if isPermanentSendError(err) {
-			return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, err)
+			return s.deadLetterSend(ctx, job.TenantID, p.MessageID, err)
+		}
+		if finalSendAttempt(job) {
+			return s.deadLetterSend(ctx, job.TenantID, p.MessageID, err)
 		}
 		return err
 	}
@@ -830,21 +890,64 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 	return nil
 }
 
-func (s *PGMessagingService) permanentSendFailure(ctx context.Context, tenantID, messageID uuid.UUID, cause error) error {
+// finalSendAttempt reports whether this claim is the job's last attempt.
+func finalSendAttempt(job queue.Job) bool {
+	maxAttempts := job.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = queue.DefaultMaxAttempts
+	}
+	return job.Attempts >= maxAttempts
+}
+
+// deadLetterSend persists a terminal send failure outside the job savepoint,
+// which rolls back, and raises one urgent host action per conversation.
+func (s *PGMessagingService) deadLetterSend(ctx context.Context, tenantID, messageID uuid.UUID, cause error) error {
 	if s == nil || s.pool == nil {
 		return queue.Permanent(cause)
 	}
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	err := store.WithTenantTx(fctx, s.pool, tenantID, func(tx pgx.Tx) error {
-		_, err := tx.Exec(fctx, `UPDATE messages SET status = 'failed'
-			WHERE tenant_id = $1 AND id = $2 AND status <> 'sent'`, tenantID, messageID)
-		return err
-	})
-	if err != nil {
+	if err := s.markSendFailed(ctx, tenantID, messageID); err != nil {
 		return queue.Permanent(fmt.Errorf("%w (mark message failed: %v)", cause, err))
 	}
 	return queue.Permanent(cause)
+}
+
+func (s *PGMessagingService) markSendFailed(ctx context.Context, tenantID, messageID uuid.UUID) error {
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	return store.WithTenantTx(fctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		var conversationID uuid.UUID
+		var status string
+		err := tx.QueryRow(fctx, `SELECT conversation_id, status FROM messages
+			WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, messageID).Scan(&conversationID, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if status == events.MessageSent {
+			return nil
+		}
+		if _, err := tx.Exec(fctx, `UPDATE messages SET status = 'failed'
+			WHERE tenant_id = $1 AND id = $2`, tenantID, messageID); err != nil {
+			return err
+		}
+		var exists bool
+		if err := tx.QueryRow(fctx, `SELECT EXISTS(SELECT 1 FROM action_items
+			WHERE tenant_id = $1 AND conversation_id = $2 AND kind = 'send_failed'
+			  AND status IN ('open', 'escalated'))`, tenantID, conversationID).Scan(&exists); err != nil {
+			return err
+		}
+		if exists {
+			return nil
+		}
+		_, err = tx.Exec(fctx, `INSERT INTO action_items
+			(tenant_id, conversation_id, kind, title, details, priority, status)
+			VALUES ($1, $2, 'send_failed', 'Reply failed to send',
+				'The messaging provider could not deliver an approved reply. Resend it or reply to the guest manually.',
+				'urgent', 'open')`, tenantID, conversationID)
+		return err
+	})
 }
 
 var statusTextPatterns = []*regexp.Regexp{

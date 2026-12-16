@@ -122,8 +122,11 @@ func (s *PGDraftService) ApproveAndEnqueueSend(ctx context.Context, tenantID, dr
 		if err != nil {
 			return fmt.Errorf("workflow: lock draft: %w", err)
 		}
-		if status == events.DraftApproved || status == events.DraftSent {
+		if status == events.DraftSent {
 			return nil
+		}
+		if status == events.DraftApproved {
+			return retryFailedDraftSend(ctx, tx, tenantID, draftID, conversationID, actorUserID)
 		}
 		if status != events.DraftDraft {
 			return fmt.Errorf("%w: draft is %s, cannot approve", ErrConflict, status)
@@ -158,6 +161,53 @@ func (s *PGDraftService) ApproveAndEnqueueSend(ctx context.Context, tenantID, dr
 		meta, _ := json.Marshal(map[string]string{"message_id": msgID.String()})
 		return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), "draft.approved", draftID.String(), meta)
 	})
+}
+
+// retryFailedDraftSend revives an approved draft whose outbound message
+// failed. A re-approve of a healthy approved draft stays a no-op.
+func retryFailedDraftSend(ctx context.Context, tx pgx.Tx, tenantID, draftID, conversationID, actorUserID uuid.UUID) error {
+	var messageID uuid.UUID
+	var messageStatus string
+	err := tx.QueryRow(ctx, `
+		SELECT m.id, m.status FROM drafts d
+		JOIN messages m ON m.tenant_id = d.tenant_id AND m.id = d.sent_message_id
+		WHERE d.tenant_id = $1 AND d.id = $2
+		FOR UPDATE OF m`, tenantID, draftID).Scan(&messageID, &messageStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("workflow: load approved draft message: %w", err)
+	}
+	if messageStatus != events.MessageFailed {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `UPDATE messages SET status = 'queued'
+		WHERE tenant_id = $1 AND id = $2`, tenantID, messageID); err != nil {
+		return fmt.Errorf("workflow: requeue failed message: %w", err)
+	}
+	requeued, err := queue.RequeueDead(ctx, tx, tenantID, "send:"+draftID.String())
+	if err != nil {
+		return err
+	}
+	if !requeued {
+		payload, err := json.Marshal(sendMessagePayload{
+			MessageID:      messageID.String(),
+			ConversationID: conversationID.String(),
+			DraftID:        draftID.String(),
+		})
+		if err != nil {
+			return fmt.Errorf("workflow: marshal resend payload: %w", err)
+		}
+		if _, _, err := queue.Enqueue(ctx, tx, tenantID, events.JobSendMessage, payload, "send-retry:"+messageID.String(), time.Time{}); err != nil {
+			return fmt.Errorf("workflow: enqueue resend: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE drafts SET updated_at = now() WHERE tenant_id = $1 AND id = $2`, tenantID, draftID); err != nil {
+		return fmt.Errorf("workflow: touch draft: %w", err)
+	}
+	meta, _ := json.Marshal(map[string]string{"message_id": messageID.String()})
+	return insertAudit(ctx, tx, tenantID, actorPtr(actorUserID), "draft.reapproved", draftID.String(), meta)
 }
 
 func (s *PGDraftService) RejectDraft(ctx context.Context, tenantID, draftID, actorUserID uuid.UUID) error {

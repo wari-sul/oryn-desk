@@ -24,7 +24,10 @@ type Job struct {
 	Kind     string
 	Payload  json.RawMessage
 	Attempts int32
-	token    uuid.UUID
+	// MaxAttempts is the claiming consumer's attempt limit (0 when the job
+	// was constructed outside a consumer).
+	MaxAttempts int32
+	token       uuid.UUID
 }
 
 // Token returns the claim fencing token.
@@ -97,6 +100,22 @@ func Enqueue(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, kind string, pa
 	return id, true, nil
 }
 
+// RequeueDead resets a dead-lettered job for dedupeKey back to queued with a
+// fresh attempt budget. Returns false when no dead job matches.
+func RequeueDead(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, dedupeKey string) (bool, error) {
+	if dedupeKey == "" {
+		return false, nil
+	}
+	ct, err := tx.Exec(ctx, `
+		UPDATE jobs SET status = 'queued', run_at = now(), attempts = 0, last_error = '',
+		  locked_by = NULL, locked_at = NULL, lease_until = NULL, claim_token = NULL
+		WHERE tenant_id = $1 AND dedupe_key = $2 AND status = 'dead'`, tenantID, dedupeKey)
+	if err != nil {
+		return false, fmt.Errorf("queue: requeue dead job: %w", err)
+	}
+	return ct.RowsAffected() > 0, nil
+}
+
 type Config struct {
 	Worker      string
 	BatchSize   int
@@ -112,6 +131,8 @@ const (
 	MinLease     = 300 * time.Millisecond
 	MaxBatchSize = 1000
 	MaxTimeout   = 24 * time.Hour
+	// DefaultMaxAttempts is the attempt limit when Config.MaxAttempts is unset.
+	DefaultMaxAttempts int32 = 5
 )
 
 const (
@@ -136,7 +157,7 @@ func (c Config) withDefaults() Config {
 		c.Timeout = 5 * time.Minute
 	}
 	if c.MaxAttempts <= 0 {
-		c.MaxAttempts = 5
+		c.MaxAttempts = DefaultMaxAttempts
 	}
 	if c.Backoff == nil {
 		c.Backoff = func(attempt int32) time.Duration {
@@ -292,7 +313,7 @@ func (c *Consumer) claim(ctx context.Context, kind string) ([]Job, error) {
 		return nil, fmt.Errorf("queue: claim: %w", err)
 	}
 	jobs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Job, error) {
-		j := Job{Kind: kind}
+		j := Job{Kind: kind, MaxAttempts: c.cfg.MaxAttempts}
 		return j, r.Scan(&j.ID, &j.TenantID, &j.Attempts, &j.token)
 	})
 	if err != nil {

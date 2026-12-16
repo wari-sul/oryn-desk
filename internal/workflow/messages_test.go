@@ -1007,6 +1007,9 @@ func TestSendJobPermanentDeadLetters(t *testing.T) {
 		if d := fetchDraft(t, e, msgTenantA); d.status != "approved" {
 			t.Errorf("draft = %q, want approved (schema has no failed draft state)", d.status)
 		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'send_failed' AND priority = 'urgent' AND status = 'open'`); n != 1 {
+			t.Errorf("send_failed action items = %d, want 1", n)
+		}
 	})
 }
 
@@ -1028,6 +1031,12 @@ func TestSendJobTransientRetries(t *testing.T) {
 		status, attempts := jobState(t, e, msgTenantA, jobID)
 		if status != "queued" || attempts != 1 {
 			t.Errorf("after transient status=%q attempts=%d, want queued/1", status, attempts)
+		}
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "queued" {
+			t.Errorf("outbound = %q, want queued before attempts are exhausted", out.status)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'send_failed'`); n != 0 {
+			t.Errorf("send_failed action items = %d, want 0 before exhaustion", n)
 		}
 		if queue.IsPermanent(errors.New("x")) {
 			t.Fatal("sanity: unrelated error marked permanent")
@@ -1342,7 +1351,7 @@ func TestIngestWebhookRoutesEventIDsToSecondProperty(t *testing.T) {
 			t.Fatalf("event-routed conversation links = %v/%v/%v, want second property/guest/reservation", propID, guestID, resID)
 		}
 
-		// Absent routing ids keep the first-property fallback.
+		// Absent routing ids with multiple properties stay unresolved.
 		evFallback := pms.WebhookEvent{
 			Provider: "mock", ExternalThreadID: "thread-ev-fallback", ExternalMessageID: "msg-ev-fallback",
 			Body: "Hi", Author: "guest",
@@ -1357,8 +1366,8 @@ func TestIngestWebhookRoutesEventIDsToSecondProperty(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !propID.Valid || uuid.UUID(propID.Bytes) != first.property {
-			t.Fatalf("fallback conversation property = %v, want first property %s", propID, first.property)
+		if propID.Valid {
+			t.Fatalf("ambiguous fallback conversation property = %v, want NULL", propID)
 		}
 	})
 }
@@ -1488,6 +1497,203 @@ func TestGenerateDraftRetryAfterRollbackDoesNotDuplicateSideEffects(t *testing.T
 		}
 		if got := conversationStatus(t, e, msgTenantA, s.conversation); got != "escalated" {
 			t.Errorf("conversation status = %q, want escalated", got)
+		}
+	})
+}
+
+func TestIngestWebhookPropertyFallbackOnlyWhenUnambiguous(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
+		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
+
+		ingest := func(thread string) pgtype.UUID {
+			t.Helper()
+			ev := pms.WebhookEvent{Provider: "mock", ExternalThreadID: thread,
+				ExternalMessageID: "msg-" + thread, Body: "Hi", Author: "guest"}
+			if err := svc.IngestWebhook(e.ctx, msgTenantA, ev); err != nil {
+				t.Fatal(err)
+			}
+			var propID pgtype.UUID
+			err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+				return tx.QueryRow(e.ctx, `SELECT property_id FROM conversations WHERE external_thread_id = $1`, thread).Scan(&propID)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return propID
+		}
+
+		if propID := ingest("thread-single"); !propID.Valid || uuid.UUID(propID.Bytes) != s.property {
+			t.Fatalf("single-property fallback = %v, want %s", propID, s.property)
+		}
+
+		prop2 := uuid.New()
+		err := pgx.BeginFunc(e.ctx, e.ownerPool, func(tx pgx.Tx) error {
+			if err := store.ScopeTenant(e.ctx, tx, msgTenantA); err != nil {
+				return err
+			}
+			_, err := tx.Exec(e.ctx, `INSERT INTO properties (id, tenant_id, integration_id, external_id, name)
+				VALUES ($1, $2, $3, 'prop-extra', 'Extra Loft')`, prop2, msgTenantA, s.integration)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if propID := ingest("thread-multi"); propID.Valid {
+			t.Fatalf("multi-property fallback = %v, want NULL", propID)
+		}
+	})
+}
+
+func TestGenerateDraftUnresolvedPropertySkipsDraft(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{autopilot: true, withIntegration: true, withConversation: true})
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			_, err := tx.Exec(e.ctx, `UPDATE conversations SET property_id = NULL WHERE id = $1`, s.conversation)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := &fakeAI{result: safeTurn("hi")}
+		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, engine)
+		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "What time is check-in?", "en"); err != nil {
+			t.Fatal(err)
+		}
+		_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+		runGenerate(t, e, svc, msgTenantA, payload)
+
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM drafts`); n != 0 {
+			t.Errorf("drafts = %d, want 0 without a routed property", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound'`); n != 0 {
+			t.Errorf("outbound = %d, want 0", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
+			t.Errorf("send jobs = %d, want 0", n)
+		}
+		if n := len(engine.recorded()); n != 0 {
+			t.Errorf("ai calls = %d, want 0 without property facts", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'routing_unresolved' AND priority = 'high' AND status = 'open'`); n != 1 {
+			t.Errorf("routing action items = %d, want 1", n)
+		}
+	})
+}
+
+func TestAutopilotBlockedByExistingEscalation(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		for _, tc := range []struct {
+			name  string
+			tag   string
+			setup func(t *testing.T, e env, s msgSeeded)
+		}{
+			{"conversation escalated", "esc-status", func(t *testing.T, e env, s msgSeeded) {
+				t.Helper()
+				err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+					_, err := tx.Exec(e.ctx, `UPDATE conversations SET status = 'escalated' WHERE id = $1`, s.conversation)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{"open escalation action item", "esc-item", func(t *testing.T, e env, s msgSeeded) {
+				t.Helper()
+				err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+					_, err := tx.Exec(e.ctx, `INSERT INTO action_items (tenant_id, conversation_id, kind, title, priority, status)
+						VALUES ($1, $2, 'escalation', 'Existing escalation', 'urgent', 'open')`, msgTenantA, s.conversation)
+					return err
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				s := seedGraph(t, e, msgTenantA, tc.tag, seedOpts{autopilot: true, withIntegration: true, withConversation: true})
+				tc.setup(t, e, s)
+				svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("Check-in is at 15:00.")})
+				if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "What time is check-in?", "en"); err != nil {
+					t.Fatal(err)
+				}
+				_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+				runGenerate(t, e, svc, msgTenantA, payload)
+
+				if d := fetchDraft(t, e, msgTenantA); d.status != "draft" {
+					t.Errorf("draft status = %q, want draft (autopilot must stay off)", d.status)
+				}
+				if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE direction = 'outbound'`); n != 0 {
+					t.Errorf("outbound = %d, want 0", n)
+				}
+				if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobSendMessage); n != 0 {
+					t.Errorf("send jobs = %d, want 0", n)
+				}
+			})
+		}
+	})
+}
+
+func TestSendJobExhaustedMarksFailedAndReapproveResends(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		adapter := &fakeAdapter{}
+		svc, _, _ := autopilotSetup(t, e, &fakeAI{result: safeTurn("Check-in is at 15:00.")}, adapter)
+		jobID, sendPayload := fetchJob(t, e, msgTenantA, events.JobSendMessage)
+
+		c, err := queue.NewConsumer(e.pool, queue.Config{
+			Worker: "workflow-test", Lease: 300 * time.Millisecond, Poll: 5 * time.Millisecond,
+			Timeout: 5 * time.Second, MaxAttempts: 2,
+			Backoff: func(int32) time.Duration { return time.Millisecond },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		adapter.setSendErr(errors.New("pms: connection reset by peer"))
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "dead")
+		if got := len(adapter.calls()); got != 2 {
+			t.Errorf("adapter calls = %d, want 2 exhausted attempts", got)
+		}
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "failed" {
+			t.Errorf("outbound = %q, want failed after exhaustion", out.status)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'send_failed' AND priority = 'urgent' AND status = 'open'`); n != 1 {
+			t.Errorf("send_failed action items = %d, want 1", n)
+		}
+
+		// A repeated terminal failure keeps the single action item.
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			return svc.HandleSendMessageJob(e.ctx, tx, queue.Job{
+				TenantID: msgTenantA, Kind: events.JobSendMessage, Payload: sendPayload,
+				Attempts: 2, MaxAttempts: 2,
+			})
+		})
+		if err == nil || !queue.IsPermanent(err) {
+			t.Fatalf("repeat failure err = %v, want permanent", err)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind = 'send_failed'`); n != 1 {
+			t.Errorf("send_failed action items after repeat = %d, want 1", n)
+		}
+
+		// Re-approving the approved draft revives the failed send.
+		d := fetchDraft(t, e, msgTenantA)
+		draftSvc := workflow.NewDraftService(e.pool)
+		if err := draftSvc.ApproveAndEnqueueSend(e.ctx, msgTenantA, d.id, uuid.Nil); err != nil {
+			t.Fatalf("re-approve: %v", err)
+		}
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "queued" {
+			t.Errorf("outbound after re-approve = %q, want queued", out.status)
+		}
+		if status, attempts := jobState(t, e, msgTenantA, jobID); status != "queued" || attempts != 0 {
+			t.Errorf("send job after re-approve = %q/%d, want queued/0", status, attempts)
+		}
+
+		adapter.setSendErr(nil)
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "sent" {
+			t.Errorf("outbound after resend = %q, want sent", out.status)
+		}
+		if d := fetchDraft(t, e, msgTenantA); d.status != "sent" {
+			t.Errorf("draft after resend = %q, want sent", d.status)
 		}
 	})
 }
