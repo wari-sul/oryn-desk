@@ -35,7 +35,7 @@
     {{range .Messages}}
     <div class="message message-{{if eq .From "guest"}}inbound{{else}}outbound{{end}}" data-id="{{.ID}}">
       <div class="message-meta"><span>{{if eq .From "guest"}}You{{else}}Host{{end}}</span><span aria-hidden="true">·</span><time>{{.At}}</time></div>
-      <div>{{.Body}}</div>
+      <div class="message-body">{{.Body}}</div>
     </div>
     {{else}}
     <div class="empty py-4" id="guest-empty">
@@ -84,6 +84,7 @@ function render(msgs, lastFromGuest){
       t.textContent = m.at;
       meta.appendChild(who); meta.appendChild(dot); meta.appendChild(t);
       var body = document.createElement('div');
+      body.className = 'message-body';
       body.textContent = m.body;
       wrap.appendChild(meta); wrap.appendChild(body);
       list.appendChild(wrap);

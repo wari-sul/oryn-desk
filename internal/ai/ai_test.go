@@ -706,3 +706,29 @@ func TestEngineSandboxAiTurn(t *testing.T) {
 		}
 	})
 }
+
+type textThenToolProvider struct{ calls int }
+
+func (p *textThenToolProvider) Complete(context.Context, CompletionRequest) (CompletionResponse, error) {
+	p.calls++
+	if p.calls == 1 {
+		return CompletionResponse{
+			Content:   "Fill the tub above the top jet.",
+			ToolCalls: []ToolCall{{ID: "call_1", Name: "get_reservation", Arguments: json.RawMessage(`{}`)}},
+		}, nil
+	}
+	return CompletionResponse{Content: "I have told the host."}, nil
+}
+
+func TestEngineKeepsTextWrittenBeforeToolCall(t *testing.T) {
+	engine := NewEngine(nil, &textThenToolProvider{}, "test-model")
+	res, err := engine.RunTurn(context.Background(), TurnRequest{
+		GuestMessage: "the hot tub shows FLO", GuestLanguage: "en", Sandbox: true, Context: testContext(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Fill the tub above the top jet.\n\nI have told the host."; res.DraftBody != want {
+		t.Fatalf("reply = %q, want %q", res.DraftBody, want)
+	}
+}

@@ -56,6 +56,7 @@
 .composer-actions { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
 
 /* Draft output blocks. */
+.thread .message-body { white-space: pre-wrap; }
 .draft-output { white-space: pre-wrap; overflow-wrap: break-word; background: var(--tblr-bg-surface-secondary); color: var(--tblr-body-color); border: 1px solid var(--tblr-border-color); padding: 0.75rem; border-radius: 0.5rem; }
 
 /* Badges use the Tabler light style everywhere (bg-*-lt). No solid

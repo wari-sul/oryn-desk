@@ -68,7 +68,7 @@
       {{range .Detail.Messages}}
       <div class="message message-{{.Direction}}">
         <div class="message-meta"><span>{{if eq .Direction "inbound"}}{{if eq .Author "guest"}}Guest{{else}}{{humanize .Author}}{{end}}{{else}}You{{end}}</span><span aria-hidden="true">·</span><time>{{fmtTimeT .CreatedAt $.PropertyTimezone}}</time>{{if .Status}}<span class="badge {{if eq .Status "failed"}}bg-danger-lt{{else if eq .Status "sent"}}bg-success-lt{{else if eq .Status "queued"}}bg-warning-lt{{else}}bg-secondary-lt{{end}}">{{humanize .Status}}</span>{{end}}</div>
-        <div>{{.Body}}</div>
+        <div class="message-body">{{.Body}}</div>
       </div>
       {{else}}
       <div class="empty py-3">
