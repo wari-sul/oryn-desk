@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -179,6 +180,34 @@ func (e *AIEngine) insertTurn(ctx context.Context, req TurnRequest, requestJSON,
 	})
 }
 
+// propertyLocation loads a property time zone, falling back to UTC for
+// empty or unknown values so dates are never dropped.
+func propertyLocation(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return time.UTC
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return time.UTC
+	}
+	return loc
+}
+
+// formatInPropertyTZ renders t as YYYY-MM-DD HH:MM in the property zone.
+func formatInPropertyTZ(t time.Time, tz string) string {
+	return t.In(propertyLocation(tz)).Format("2006-01-02 15:04")
+}
+
+// formatPropertyDate renders t in the property zone and names the zone.
+func formatPropertyDate(t time.Time, tz string) string {
+	s := formatInPropertyTZ(t, tz)
+	if strings.TrimSpace(tz) != "" {
+		s += " (" + strings.TrimSpace(tz) + ")"
+	}
+	return s
+}
+
 func notedReply(lang string) string {
 	switch strings.ToLower(strings.TrimSpace(lang)) {
 	case "es":
@@ -267,10 +296,10 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 	writeFact("Check-out time:", c.CheckOutTime)
 	writeFact("Reservation status:", c.ReservationStatus)
 	if c.CheckIn != nil {
-		writeFact("Check-in date:", c.CheckIn.Format("2006-01-02 15:04"))
+		writeFact("Check-in date:", formatPropertyDate(*c.CheckIn, c.Timezone))
 	}
 	if c.CheckOut != nil {
-		writeFact("Check-out date:", c.CheckOut.Format("2006-01-02 15:04"))
+		writeFact("Check-out date:", formatPropertyDate(*c.CheckOut, c.Timezone))
 	}
 	if c.TotalAmount != "" {
 		total := c.TotalAmount
@@ -279,10 +308,14 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 		}
 		writeFact("Reservation total:", total)
 	}
-	writeFact("House rules:", c.HouseRules)
-	if knowledgeText := bundleString(c.Knowledge); knowledgeText != "" {
+	houseRules := c.HouseRules
+	if knowledgeText := bundleString(promptBundle(c)); knowledgeText != "" {
 		writeFact("Knowledge:", knowledgeText)
 	}
+	if !c.AccessEligible {
+		houseRules = knowledge.RedactAccessSecrets(houseRules, accessSecretValues(c))
+	}
+	writeFact("House rules:", houseRules)
 	if c.AccessEligible {
 		writeFact("Door code:", c.DoorCode)
 		writeFact("Wi-Fi name:", c.WifiName)
@@ -292,6 +325,25 @@ func buildSystemPrompt(req TurnRequest, lang string, hardEscalation bool) string
 		b.WriteString("Access credentials: not available for this guest yet. Do not mention door codes or Wi-Fi passwords.\n")
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// promptBundle scrubs access secrets from knowledge for ineligible
+// guests (defense in depth: AssembleContext already gates the fields,
+// but contexts can be built by other callers).
+func promptBundle(c knowledge.PropertyContext) knowledge.KnowledgeBundle {
+	if c.AccessEligible {
+		return c.Knowledge
+	}
+	bundle := c.Knowledge
+	items := make([]knowledge.StructuredKnowledge, len(bundle.Items))
+	copy(items, bundle.Items)
+	bundle.Items = items
+	knowledge.RedactKnowledgeBundle(&bundle, accessSecretValues(c))
+	return bundle
+}
+
+func accessSecretValues(c knowledge.PropertyContext) []string {
+	return []string{c.DoorCode, c.WifiPassword, c.WifiName}
 }
 
 func bundleString(bundle knowledge.KnowledgeBundle) string {

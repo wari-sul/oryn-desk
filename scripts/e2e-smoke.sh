@@ -31,6 +31,16 @@ JAR="$TMPDIR_SMOKE/cookies.txt"
 BODY="$TMPDIR_SMOKE/body.html"
 RUN_ID="$(date +%s)-$$"
 
+# Fixed smoke threads: every run reuses the same two conversations (with a
+# fresh message id per run) instead of piling up near-identical threads and
+# action items on staging. Superseded drafts are rejected by the backend
+# and the escalation item is reused per category, so a reused thread stays
+# at one conversation and one escalation item.
+SMOKE_THREAD_ID="smoke-thread"
+SMOKE_ESC_THREAD_ID="smoke-thread-esc"
+# Set SMOKE_DB_CLEANUP=false to skip the optional direct-DB pre-clean.
+SMOKE_DB_CLEANUP="${SMOKE_DB_CLEANUP:-true}"
+
 fail() {
   echo "FAIL: $*" >&2
   exit 1
@@ -61,6 +71,61 @@ extract_csrf() {
 extract_first() {
   # $1 = extended regex, prints first match or empty
   grep -oE "$1" "$BODY" | head -n 1 || true
+}
+
+extract_approve_links() {
+  grep -oE '/inbox/[0-9a-fA-F-]+/drafts/[0-9a-fA-F-]+/approve' "$BODY" | sort -u || true
+}
+
+count_sent_markers() {
+  grep -o "Sent to the guest" "$BODY" | wc -l | tr -d ' ' || true
+}
+
+# Optional pre-clean: when psql and DATABASE_URL are available (CI), delete
+# prior smoke conversations (fixed ids and legacy per-run unique ids) for
+# the mock account tenant so reused threads start empty. On remote staging
+# runs without DB access this is skipped and the fixed thread ids alone
+# bound the pileup to two conversations.
+preclean_smoke_threads() {
+  if [ "$SMOKE_DB_CLEANUP" != "true" ] || [ -z "${DATABASE_URL:-}" ] || ! command -v psql >/dev/null 2>&1; then
+    return 0
+  fi
+  local acct tenant_id
+  acct="$(printf '%s' "$MOCK_ACCOUNT_ID" | sed "s/'/''/g")"
+  tenant_id="$(psql "$DATABASE_URL" -At -c "SELECT tenant_id FROM integrations WHERE provider = 'mock' AND external_account_id = '$acct' ORDER BY created_at ASC, id ASC LIMIT 1" 2>/dev/null || true)"
+  if [ -z "$tenant_id" ]; then
+    echo "note: smoke DB pre-clean skipped (no tenant for mock account '$MOCK_ACCOUNT_ID')"
+    return 0
+  fi
+  if psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -v tenant="$tenant_id" >/dev/null 2>&1 <<'SQL'
+BEGIN;
+CREATE TEMP TABLE smoke_conv ON COMMIT DROP AS
+  SELECT id FROM conversations
+  WHERE tenant_id = :'tenant'::uuid
+    AND (external_thread_id = 'smoke-thread' OR external_thread_id LIKE 'smoke-thread-%');
+DELETE FROM jobs
+  WHERE tenant_id = :'tenant'::uuid
+    AND payload->>'conversation_id' IN (SELECT id::text FROM smoke_conv);
+DELETE FROM ai_turns
+  WHERE tenant_id = :'tenant'::uuid AND conversation_id IN (SELECT id FROM smoke_conv);
+DELETE FROM action_items
+  WHERE tenant_id = :'tenant'::uuid AND conversation_id IN (SELECT id FROM smoke_conv);
+DELETE FROM drafts
+  WHERE tenant_id = :'tenant'::uuid
+    AND (conversation_id IN (SELECT id FROM smoke_conv)
+         OR trigger_message_id IN (SELECT id FROM messages WHERE conversation_id IN (SELECT id FROM smoke_conv))
+         OR sent_message_id IN (SELECT id FROM messages WHERE conversation_id IN (SELECT id FROM smoke_conv)));
+DELETE FROM messages
+  WHERE tenant_id = :'tenant'::uuid AND conversation_id IN (SELECT id FROM smoke_conv);
+DELETE FROM conversations
+  WHERE tenant_id = :'tenant'::uuid AND id IN (SELECT id FROM smoke_conv);
+COMMIT;
+SQL
+  then
+    echo "note: smoke DB pre-clean removed prior smoke conversations for tenant $tenant_id"
+  else
+    echo "note: smoke DB pre-clean failed; continuing with reused fixed threads"
+  fi
 }
 
 sign_body() {
@@ -125,45 +190,50 @@ CSRF="$(extract_csrf)"
 [ -n "$CSRF" ] || fail "no csrf_token found on /inbox after login"
 pass "login and CSRF extraction"
 
-# 4. Signed mock webhook: normal question
-THREAD_ID="smoke-thread-$RUN_ID"
-send_mock_webhook "What time is check-in? ($RUN_ID)" "smoke-msg-1-$RUN_ID" "$THREAD_ID"
+# 4. Signed mock webhook: normal question on the fixed smoke thread.
+preclean_smoke_threads
+send_mock_webhook "What time is check-in? ($RUN_ID)" "smoke-msg-1-$RUN_ID" "$SMOKE_THREAD_ID"
 
-# 5. Poll for the new conversation / draft. Match the exact conversation_id
-# returned by the webhook (or the unique $RUN_ID marker), never the generic
-# message text, which also matches pre-seeded conversations.
+# 5. Poll for this run's draft. The thread is reused across runs, so match
+# the unique $RUN_ID marker and an approve link that was not already on
+# the page after the webhook (a leftover draft from an aborted run must
+# not satisfy this run's check).
 EXPECTED_CONV_ID="$LAST_CONVERSATION_ID"
 CONV_PATH=""
 if [ -n "$EXPECTED_CONV_ID" ]; then
   CONV_PATH="/inbox/$EXPECTED_CONV_ID"
 fi
+BASELINE_APPROVE_LINKS=""
+if [ -n "$CONV_PATH" ]; then
+  code="$(http_get "$BASE_URL$CONV_PATH")"
+  [ "$code" = "200" ] || fail "GET $CONV_PATH after webhook returned $code"
+  BASELINE_APPROVE_LINKS="$(extract_approve_links)"
+fi
+APPROVE_PATH=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if [ -n "$CONV_PATH" ]; then
-    code="$(http_get "$BASE_URL$CONV_PATH")"
-    if [ "$code" = "200" ] && [ -n "$(extract_first '/inbox/[0-9a-fA-F-]+/drafts/[0-9a-fA-F-]+/approve')" ]; then
-      break
-    fi
-  else
+  if [ -z "$CONV_PATH" ]; then
     code="$(http_get "$BASE_URL/inbox")"
     [ "$code" = "200" ] || fail "poll GET /inbox returned $code"
     if grep -q "$RUN_ID" "$BODY"; then
       CONV_PATH="$(extract_first '/inbox/[0-9a-fA-F-]{36}')"
-      if [ -n "$CONV_PATH" ]; then
-        break
-      fi
     fi
+    sleep 2
+    continue
+  fi
+  code="$(http_get "$BASE_URL$CONV_PATH")"
+  [ "$code" = "200" ] || fail "poll GET $CONV_PATH returned $code"
+  if grep -q "$RUN_ID" "$BODY"; then
+    APPROVE_PATH="$(comm -13 <(printf '%s\n' "$BASELINE_APPROVE_LINKS") <(extract_approve_links) | head -n 1 || true)"
+    [ -n "$APPROVE_PATH" ] && break
   fi
   sleep 2
 done
 [ -n "$CONV_PATH" ] || fail "no conversation appeared in /inbox after webhook"
 pass "conversation appeared in inbox ($CONV_PATH)"
-
-code="$(http_get "$BASE_URL$CONV_PATH")"
-[ "$code" = "200" ] || fail "GET $CONV_PATH returned $code"
-APPROVE_PATH="$(extract_first '/inbox/[0-9a-fA-F-]+/drafts/[0-9a-fA-F-]+/approve')"
-[ -n "$APPROVE_PATH" ] || fail "no draft approve action found on conversation page"
+[ -n "$APPROVE_PATH" ] || fail "no new draft approve action found on conversation page for this run"
 CSRF="$(extract_csrf)"
 [ -n "$CSRF" ] || fail "no csrf_token on conversation page"
+SENT_BEFORE="$(count_sent_markers)"
 pass "draft found for review"
 
 # 6. Approve and send
@@ -175,9 +245,10 @@ esac
 SENT=""
 for _ in 1 2 3 4 5 6 7 8; do
   code="$(http_get "$BASE_URL$CONV_PATH")"
-  # Only this run's conversation page counts, and only the sent state:
+  # Only this run's conversation page counts, and only a new sent state:
+  # the reused thread may already carry sent markers from earlier runs, and
   # "approved" just means queued and proves nothing about delivery.
-  if [ "$code" = "200" ] && grep -q "Sent to the guest" "$BODY"; then
+  if [ "$code" = "200" ] && [ "$(count_sent_markers)" -gt "$SENT_BEFORE" ]; then
     SENT="yes"
     break
   fi
@@ -186,8 +257,8 @@ done
 [ -n "$SENT" ] || fail "this run's draft did not reach sent state after approve (worker may need to run)"
 pass "this run's draft message reached sent state"
 
-# 7. Signed mock webhook: damage/refund escalation
-send_mock_webhook "There is damage in the bathroom and we are requesting a refund. ($RUN_ID)" "smoke-msg-2-$RUN_ID" "smoke-thread-esc-$RUN_ID"
+# 7. Signed mock webhook: damage/refund escalation on the fixed thread.
+send_mock_webhook "There is damage in the bathroom and we are requesting a refund. ($RUN_ID)" "smoke-msg-2-$RUN_ID" "$SMOKE_ESC_THREAD_ID"
 ESC_CONV_ID="$LAST_CONVERSATION_ID"
 [ -n "$ESC_CONV_ID" ] || fail "escalation webhook returned no conversation_id"
 ESC_CONV_PATH="/inbox/$ESC_CONV_ID"
@@ -195,7 +266,9 @@ ESC_FOUND=""
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   # Tie the escalation to this run's conversation, not any seeded item.
   code="$(http_get "$BASE_URL$ESC_CONV_PATH")"
-  if [ "$code" = "200" ] && grep -qi "escalated" "$BODY"; then
+  # Require this run's marker plus the escalated state: the fixed thread
+  # may already be escalated from an earlier run.
+  if [ "$code" = "200" ] && grep -q "$RUN_ID" "$BODY" && grep -qi "escalated" "$BODY"; then
     ESC_FOUND="yes"
     break
   fi

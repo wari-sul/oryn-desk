@@ -236,6 +236,12 @@ sends an escalation webhook and checks the action item, runs the sandbox eval
 and requires no failing cases, logs out, and verifies the authenticated pages
 redirect afterwards. It requires `MOCK_PMS_ENABLED=true` on the target.
 
+Smoke threads are fixed (`smoke-thread`, `smoke-thread-esc`) with a fresh
+message id per run, so repeated staging runs reuse two conversations instead
+of piling up duplicates (issue #35). When `psql` and `DATABASE_URL` are
+available (CI), the script also deletes prior smoke conversations for the
+mock tenant before starting; set `SMOKE_DB_CLEANUP=false` to skip that.
+
 Staging deploy record (updated 2026-12-16): Coolify project ORYN, service
 `oryn-desk` (`ckbpvhp8pqm6d2l98msmvzdk`), domain
 `https://oryn-desk.orpheusai.app`, image

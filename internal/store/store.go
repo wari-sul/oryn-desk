@@ -30,7 +30,11 @@ func NewPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
 	// Leave headroom for job handlers that hold a job tx and open nested txns.
-	const minPoolMaxConns = 10
+	// The worker runs 4 concurrent draft consumers plus send and sync
+	// consumers; each in-flight job holds its job tx plus one nested tx for
+	// AI/sync work, and claims/heartbeats need connections too. 24 covers
+	// 6 consumers * 2 conns with claim and bookkeeping headroom.
+	const minPoolMaxConns = 24
 	if cfg.MaxConns < minPoolMaxConns {
 		cfg.MaxConns = minPoolMaxConns
 	}

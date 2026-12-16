@@ -496,10 +496,10 @@ func groundedCorpus(ctx knowledge.PropertyContext, toolOutputs []string) []strin
 		ctx.TotalAmount, ctx.Currency, ctx.ReservationStatus, ctx.HostTone,
 	}
 	if ctx.CheckIn != nil {
-		corpus = append(corpus, ctx.CheckIn.Format("2006-01-02 15:04"), ctx.CheckIn.Format("2006-01-02"))
+		corpus = append(corpus, formatInPropertyTZ(*ctx.CheckIn, ctx.Timezone), formatPropertyDate(*ctx.CheckIn, ctx.Timezone))
 	}
 	if ctx.CheckOut != nil {
-		corpus = append(corpus, ctx.CheckOut.Format("2006-01-02 15:04"), ctx.CheckOut.Format("2006-01-02"))
+		corpus = append(corpus, formatInPropertyTZ(*ctx.CheckOut, ctx.Timezone), formatPropertyDate(*ctx.CheckOut, ctx.Timezone))
 	}
 	for _, item := range ctx.Knowledge.Items {
 		corpus = append(corpus, item.Source, item.FreeText, string(item.Fields))

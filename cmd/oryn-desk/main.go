@@ -122,8 +122,28 @@ func runWorker(ctx context.Context) error {
 	return runWorkerLoop(ctx, pool, cfg, svc)
 }
 
+const draftWorkerConcurrency = 4
+
+const cleanupInterval = 24 * time.Hour
+
+// workerCountFor is the number of concurrent consumers per job kind.
+// Draft generation runs concurrently so one slow AI call (up to three
+// provider rounds) does not block drafts for every other tenant.
+func workerCountFor(kind string) int {
+	if kind == events.JobGenerateDraft {
+		return draftWorkerConcurrency
+	}
+	return 1
+}
+
 func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, svc appServices) error {
 	consumer, err := queue.NewConsumer(pool, queue.Config{Worker: cfg.WorkerID})
+	if err != nil {
+		return err
+	}
+	draftConsumer, err := queue.NewConsumer(pool, queue.Config{
+		Worker: cfg.WorkerID + "-draft", Backoff: queue.DraftRetryBackoff,
+	})
 	if err != nil {
 		return err
 	}
@@ -132,7 +152,11 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, s
 		events.JobGenerateDraft:   svc.Messaging.HandleGenerateDraftJob,
 		events.JobSendMessage:     svc.Messaging.HandleSendMessageJob,
 	}
-	errCh := make(chan error, len(events.JobKinds)+1)
+	totalWorkers := 0
+	for _, kind := range events.JobKinds {
+		totalWorkers += workerCountFor(kind)
+	}
+	errCh := make(chan error, totalWorkers)
 	for _, kind := range events.JobKinds {
 		k := kind
 		handler := handlers[k]
@@ -141,7 +165,13 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, s
 				return queue.Permanent(fmt.Errorf("job kind %s not implemented", job.Kind))
 			}
 		}
-		go func(h queue.Handler) { errCh <- consumer.Consume(ctx, k, h) }(handler)
+		c := consumer
+		if k == events.JobGenerateDraft {
+			c = draftConsumer
+		}
+		for i := 0; i < workerCountFor(k); i++ {
+			go func(h queue.Handler) { errCh <- c.Consume(ctx, k, h) }(handler)
+		}
 	}
 	pollCtx, pollCancel := context.WithCancel(ctx)
 	defer pollCancel()
@@ -153,8 +183,13 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, s
 			runSyncPoll(pollCtx, svc.Sync, cfg.SyncPollInterval)
 		}()
 	}
+	pollWG.Add(1)
+	go func() {
+		defer pollWG.Done()
+		runCleanupLoop(pollCtx, pool, cleanupInterval)
+	}()
 	var first error
-	for i := 0; i < len(events.JobKinds); i++ {
+	for i := 0; i < totalWorkers; i++ {
 		if err := <-errCh; err != nil && first == nil {
 			first = err
 		}
@@ -162,9 +197,38 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, s
 	waitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = consumer.Wait(waitCtx)
+	_ = draftConsumer.Wait(waitCtx)
 	pollCancel()
 	pollWG.Wait()
 	return first
+}
+
+// runCleanupLoop sweeps expired sessions and old done jobs daily (and once
+// at startup). Failures are logged and retried next tick, never fatal.
+func runCleanupLoop(ctx context.Context, pool *pgxpool.Pool, interval time.Duration) {
+	runOnce := func() {
+		sessions, jobs, err := store.CleanupExpired(ctx, pool)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("cleanup sweep failed", "err", err)
+			}
+			return
+		}
+		if sessions > 0 || jobs > 0 {
+			slog.Info("cleanup sweep complete", "sessions_deleted", sessions, "jobs_deleted", jobs)
+		}
+	}
+	runOnce()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runOnce()
+		}
+	}
 }
 
 func runSyncPoll(ctx context.Context, syncSvc interface {
