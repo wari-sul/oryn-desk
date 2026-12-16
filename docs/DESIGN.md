@@ -1,6 +1,6 @@
 # ORYN Desk design
 
-Status: MVP implemented and deployed on Coolify staging (`https://oryn-desk.orpheusai.app`). See `docs/EVIDENCE.md` for verification evidence and `docs/DEPLOY.md` for operations.
+Status: mock-PMS pilot release candidate implemented and deployed on Coolify staging (`https://oryn-desk.orpheusai.app`). See `docs/EVIDENCE.md` for verification evidence and `docs/DEPLOY.md` for operations.
 
 ## Scope
 
@@ -56,11 +56,11 @@ Real users with argon2id password hashes (`store.HashPassword`), server-side ses
 
 ## Deployment and operations
 
-- Coolify staging: project ORYN, environment production, service `oryn-desk` (`ckbpvhp8pqm6d2l98msmvzdk`) on `orp-rp-01`, domain `https://oryn-desk.orpheusai.app`, image `ghcr.io/wari-sul/oryn-desk:sha-41ad03c`. Live source Compose matches `deploy/compose.yml`.
-- Coolify Compose (`deploy/compose.yml`): build once, push to GHCR by git SHA in CI, run `migrate` as a one-shot, then `serve` and `worker` from the same image. `stop_grace_period: 90s` and json-file log rotation on both app services. Postgres is never published.
-- Runtime DB roles are non-superuser: `oryn_desk_owner` runs migrations, `oryn_desk_runtime` runs serve/worker (wired in `deploy/compose.yml` via `DATABASE_URL` for runtime and the migrate service's owner URL); the Compose inline `init_roles` config runs the same bootstrap as `deploy/init-roles.sh`. Runtime services do not receive owner credentials.
-- Backups: Coolify volume backup schedule enabled daily at 02:00 UTC on `postgres-data` with 7-day/7-copy local retention; restore drill runbook lives in `docs/DEPLOY.md`. S3 destination attach and drill execution remain P1 human actions.
-- `GET /healthz` on the app port; Docker `HEALTHCHECK` runs `oryn-desk healthcheck` (distroless has no shell). Metrics are served only on `METRICS_ADDR` (default `127.0.0.1:9090`), never publicly; `/metrics` on the public app port returns 404.
+- Coolify staging: project ORYN, environment production, service `oryn-desk` (`ckbpvhp8pqm6d2l98msmvzdk`) on `orp-rp-01`, domain `https://oryn-desk.orpheusai.app`, image `ghcr.io/wari-sul/oryn-desk:sha-d9cd357`. Live source Compose matches `deploy/compose.yml`.
+- Coolify Compose (`deploy/compose.yml`): build once, push to GHCR by git SHA in CI, run `migrate` as a one-shot, then `serve` and `worker` from the same image. `stop_grace_period: 90s`, `restart: unless-stopped` on postgres/serve/worker, and json-file log rotation on both app services. Postgres is never published.
+- Runtime DB roles are non-superuser: `oryn_desk_owner` runs migrations, `oryn_desk_runtime` runs serve/worker (wired in `deploy/compose.yml` via `DATABASE_URL` for runtime and the migrate service's owner URL); the Compose inline `init_roles` config runs the same bootstrap as `deploy/init-roles.sh`. Runtime services do not receive owner credentials. Migration `0002` makes property host tone inherit tenant settings and adds `UNIQUE (tenant_id, property_id, source)` on `property_knowledge`.
+- Backups: Coolify volume backup schedule enabled daily at 02:00 UTC on `postgres-data` with 7-day/7-copy local retention; restore drill runbook lives in `docs/DEPLOY.md`. Before production, schedule an off-host `pg_dump -Fc` upload and execute the restore drill. S3 destination attach and drill execution remain P1 human actions.
+- `GET /healthz` on the app port; Docker `HEALTHCHECK` runs `oryn-desk healthcheck` (distroless has no shell). Metrics are served only on `METRICS_ADDR` (default `127.0.0.1:9090`), never publicly; `/metrics` on the public app port returns 404. Metric series are registered but not yet incremented.
 
 ## Local development
 

@@ -70,7 +70,7 @@
     <div class="thread mb-3" aria-live="polite">
       {{range .Detail.Messages}}
       <div class="message message-{{.Direction}}">
-        <div class="message-meta">{{.Author}} - {{.Direction}} - {{.CreatedAt}}{{if .Language}} - {{.Language}}{{end}}</div>
+        <div class="message-meta">{{.Author}} - {{.Direction}} - {{.CreatedAt}}{{if .Language}} - {{.Language}}{{end}}{{if .Status}} <span class="badge {{if eq .Status "failed"}}bg-danger-lt{{else if eq .Status "sent"}}bg-success-lt{{else if eq .Status "queued"}}bg-warning-lt{{else}}bg-secondary-lt{{end}}">{{.Status}}</span>{{end}}</div>
         <div>{{.Body}}</div>
       </div>
       {{else}}
@@ -118,7 +118,7 @@
       {{else}}
       <div class="card-body">
         <div class="draft-output">{{.Body}}</div>
-        {{if eq .Status "approved"}}<div class="text-secondary small mt-2">Approved and queued for send. No further action needed.</div>{{else if eq .Status "sent"}}<div class="text-secondary small mt-2">Sent to the guest. No further action needed.</div>{{else if eq .Status "rejected"}}<div class="text-secondary small mt-2">Rejected. No further action needed.</div>{{else}}<div class="text-secondary small mt-2">This draft is closed. No further action needed.</div>{{end}}
+        {{if eq .Status "approved"}}<div class="text-secondary small mt-2">Approved and queued for send. Delivery status appears in the thread above; a failed send creates an urgent action item.</div>{{else if eq .Status "sent"}}<div class="text-secondary small mt-2">Sent to the guest. No further action needed.</div>{{else if eq .Status "rejected"}}<div class="text-secondary small mt-2">Rejected. No further action needed.</div>{{else}}<div class="text-secondary small mt-2">This draft is closed. No further action needed.</div>{{end}}
       </div>
       {{end}}
     </div>
