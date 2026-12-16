@@ -65,7 +65,7 @@ func (s *PGInboxService) ListConversations(ctx context.Context, tenantID uuid.UU
 	var out []ConversationSummary
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, summarySelect+`
-			WHERE c.tenant_id = $1
+			WHERE c.tenant_id = $1 AND (c.property_id IS NULL OR p.archived_at IS NULL)
 			ORDER BY c.last_message_at DESC NULLS LAST, c.created_at DESC, c.id DESC LIMIT 100`, tenantID)
 		if err != nil {
 			return fmt.Errorf("workflow: list conversations: %w", err)
@@ -116,7 +116,7 @@ func (s *PGInboxService) GetConversation(ctx context.Context, tenantID, conversa
 				SELECT count(*)::int AS cnt FROM action_items a
 				WHERE a.tenant_id = c.tenant_id AND a.conversation_id = c.id AND a.status IN ('open', 'escalated')
 			) ac ON true
-			WHERE c.tenant_id = $1 AND c.id = $2`, tenantID, conversationID)
+			WHERE c.tenant_id = $1 AND c.id = $2 AND (c.property_id IS NULL OR p.archived_at IS NULL)`, tenantID, conversationID)
 		err := row.Scan(&summary.ID, &summary.PropertyName, &summary.GuestName, &summary.Status,
 			&summary.LastMessage, &summary.LastMessageAt, &summary.PendingDrafts, &summary.OpenActionItems,
 			&propID, &detail.ReservationID, &detail.ReservationStatus,

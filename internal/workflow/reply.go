@@ -61,6 +61,21 @@ func NewReplyService(pool *pgxpool.Pool) *PGReplyService {
 	return &PGReplyService{pool: pool}
 }
 
+// conversationPropertyArchivedTx reports whether the conversation belongs to
+// an archived property. Sends and routing refuse archived threads.
+func conversationPropertyArchivedTx(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID) (bool, error) {
+	var archived bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM conversations c
+		  JOIN properties p ON p.tenant_id = c.tenant_id AND p.id = c.property_id
+		  WHERE c.tenant_id = $1 AND c.id = $2 AND p.archived_at IS NOT NULL)`,
+		tenantID, conversationID).Scan(&archived)
+	if err != nil {
+		return false, fmt.Errorf("workflow: check archived conversation: %w", err)
+	}
+	return archived, nil
+}
+
 func normalizeReplyBody(body string) (string, error) {
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
@@ -100,9 +115,16 @@ func (s *PGReplyService) SendDraftReply(ctx context.Context, tenantID, conversat
 			}
 			return fmt.Errorf("workflow: lock conversation: %w", err)
 		}
+		archived, err := conversationPropertyArchivedTx(ctx, tx, tenantID, conversationID)
+		if err != nil {
+			return err
+		}
+		if archived {
+			return fmt.Errorf("%w: conversation property is archived", ErrConflict)
+		}
 		var lockedConvID uuid.UUID
 		var language, status string
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 			SELECT conversation_id, language, status FROM drafts
 			WHERE tenant_id = $1 AND id = $2 FOR UPDATE`, tenantID, draftID).
 			Scan(&lockedConvID, &language, &status)
@@ -177,6 +199,13 @@ func (s *PGReplyService) SendManualReply(ctx context.Context, tenantID, conversa
 		if !exists {
 			return fmt.Errorf("%w: conversation %s", ErrNotFound, conversationID)
 		}
+		archived, err := conversationPropertyArchivedTx(ctx, tx, tenantID, conversationID)
+		if err != nil {
+			return err
+		}
+		if archived {
+			return fmt.Errorf("%w: conversation property is archived", ErrConflict)
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO messages (id, tenant_id, conversation_id, direction, author, body, language, status, idempotency_key)
 			VALUES ($1, $2, $3, 'outbound', 'host', $4, $5, 'queued', $6)`,
@@ -214,16 +243,20 @@ func (s *PGReplyService) SetConversationProperty(ctx context.Context, tenantID, 
 		return fmt.Errorf("%w: property must not be empty", ErrValidation)
 	}
 	return store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM properties WHERE tenant_id = $1 AND id = $2)`,
-			tenantID, propertyID).Scan(&exists); err != nil {
-			return fmt.Errorf("workflow: find property: %w", err)
-		}
-		if !exists {
+		var archivedAt *time.Time
+		err := tx.QueryRow(ctx, `SELECT archived_at FROM properties WHERE tenant_id = $1 AND id = $2`,
+			tenantID, propertyID).Scan(&archivedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: property %s", ErrNotFound, propertyID)
 		}
+		if err != nil {
+			return fmt.Errorf("workflow: find property: %w", err)
+		}
+		if archivedAt != nil {
+			return fmt.Errorf("%w: property is archived", ErrConflict)
+		}
 		var current pgtype.UUID
-		err := tx.QueryRow(ctx, `SELECT property_id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+		err = tx.QueryRow(ctx, `SELECT property_id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
 			tenantID, conversationID).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("%w: conversation %s", ErrNotFound, conversationID)
@@ -269,6 +302,13 @@ func (s *PGReplyService) RetryFailedMessage(ctx context.Context, tenantID, conve
 		}
 		if direction != "outbound" || status != events.MessageFailed {
 			return fmt.Errorf("%w: message is %s/%s, want outbound/failed", ErrConflict, direction, status)
+		}
+		archived, err := conversationPropertyArchivedTx(ctx, tx, tenantID, conversationID)
+		if err != nil {
+			return err
+		}
+		if archived {
+			return fmt.Errorf("%w: conversation property is archived", ErrConflict)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE messages SET status = 'queued' WHERE tenant_id = $1 AND id = $2`,
 			tenantID, messageID); err != nil {

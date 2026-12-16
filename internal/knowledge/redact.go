@@ -18,7 +18,8 @@ var (
 )
 
 type redactSegment struct {
-	text      string
+	start     int // byte offset of the segment in the original text
+	end       int
 	line      int
 	indicator bool
 	codeLike  bool
@@ -28,20 +29,24 @@ type redactSegment struct {
 // RedactAccessSecrets drops, fail-closed, any sentence that carries a
 // known secret value or mentions a credential (code, combination, key
 // box, lockbox, keypad, password and equivalents) together with a
-// code-like token, plus adjacent label/code line pairs. Ordinary times
-// and prices without credential context are kept: the token scan splits
-// on punctuation, so "15:00" never reads as a code.
+// code-like token, plus adjacent label/code line pairs. Only the dropped
+// segments are removed: all other text (line breaks, tables, URLs,
+// decimals) is preserved byte for byte. Ordinary times and prices
+// without credential context are kept: the token scan splits on
+// punctuation, so "15:00" never reads as a code.
 func RedactAccessSecrets(text string, secrets []string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
 	var segs []redactSegment
+	lineStart := 0
 	for li, line := range strings.Split(text, "\n") {
-		for _, seg := range redactSentenceRe.FindAllString(line, -1) {
+		for _, loc := range redactSentenceRe.FindAllStringIndex(line, -1) {
+			seg := line[loc[0]:loc[1]]
 			if strings.TrimSpace(seg) == "" {
 				continue
 			}
-			s := redactSegment{text: strings.TrimSpace(seg), line: li}
+			s := redactSegment{start: lineStart + loc[0], end: lineStart + loc[1], line: li}
 			lowerFolded := foldRedactAccents(strings.ToLower(seg))
 			s.indicator = hasCredentialIndicator(lowerFolded)
 			for _, secret := range secrets {
@@ -58,6 +63,7 @@ func RedactAccessSecrets(text string, secrets []string) string {
 			}
 			segs = append(segs, s)
 		}
+		lineStart += len(line) + 1 // +1 for the "\n" removed by Split
 	}
 	drop := make([]bool, len(segs))
 	for i, s := range segs {
@@ -74,13 +80,22 @@ func RedactAccessSecrets(text string, secrets []string) string {
 			drop[i+1] = true
 		}
 	}
-	var kept []string
+	// Rebuild from the original spans: gaps between segments (newlines,
+	// stray terminators) and kept segments pass through verbatim.
+	var b strings.Builder
+	b.Grow(len(text))
+	pos := 0
 	for i, s := range segs {
-		if !drop[i] {
-			kept = append(kept, s.text)
+		if s.start > pos {
+			b.WriteString(text[pos:s.start])
 		}
+		if !drop[i] {
+			b.WriteString(text[s.start:s.end])
+		}
+		pos = s.end
 	}
-	return strings.Join(kept, " ")
+	b.WriteString(text[pos:])
+	return b.String()
 }
 
 func foldRedactAccents(s string) string {

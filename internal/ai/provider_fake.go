@@ -142,11 +142,48 @@ func fakeFacts(system string) fakeFactSet {
 	for _, label := range []string{
 		"Property name:", "Check-in time:", "Check-out time:", "Door code:",
 		"Wi-Fi name:", "Wi-Fi password:", "Access instructions:",
-		"House rules:", "Knowledge:", "Reservation total:", "Reservation status:",
+		"House rules:", "Reservation total:", "Reservation status:",
 	} {
 		facts[label] = factValue(system, label)
 	}
+	facts["Knowledge:"] = knowledgeBlockValue(system)
 	return facts
+}
+
+// knowledgeBlockValue reads the multi-line Knowledge block: everything after
+// the "Knowledge:" label up to the next known fact label.
+func knowledgeBlockValue(system string) string {
+	labels := []string{
+		"House rules:", "Door code:", "Wi-Fi name:", "Wi-Fi password:",
+		"Access instructions:", "Access credentials:",
+	}
+	var out []string
+	inBlock := false
+	for _, line := range strings.Split(system, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inBlock {
+			if strings.HasPrefix(trimmed, "Knowledge:") {
+				inBlock = true
+				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "Knowledge:"))
+				if rest != "" {
+					out = append(out, rest)
+				}
+			}
+			continue
+		}
+		stop := false
+		for _, label := range labels {
+			if strings.HasPrefix(trimmed, label) {
+				stop = true
+				break
+			}
+		}
+		if stop {
+			break
+		}
+		out = append(out, line)
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 func factValue(system, label string) string {

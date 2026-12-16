@@ -125,6 +125,13 @@ func (s *PGDraftService) ApproveAndEnqueueSend(ctx context.Context, tenantID, dr
 		if status == events.DraftSent {
 			return nil
 		}
+		archived, err := conversationPropertyArchivedTx(ctx, tx, tenantID, conversationID)
+		if err != nil {
+			return err
+		}
+		if archived {
+			return fmt.Errorf("%w: conversation property is archived", ErrConflict)
+		}
 		if status == events.DraftApproved {
 			return retryFailedDraftSend(ctx, tx, tenantID, draftID, conversationID, actorUserID)
 		}

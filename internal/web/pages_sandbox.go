@@ -47,6 +47,7 @@ func (s *Server) listReservations(ctx context.Context, tenantID uuid.UUID) ([]re
 			FROM reservations r
 			LEFT JOIN properties p ON p.tenant_id = r.tenant_id AND p.id = r.property_id
 			LEFT JOIN guests g ON g.tenant_id = r.tenant_id AND g.id = r.guest_id
+			WHERE (p.id IS NULL OR p.archived_at IS NULL)
 			ORDER BY r.check_in DESC NULLS LAST LIMIT 50`)
 		if err != nil {
 			return err
@@ -179,9 +180,10 @@ func (s *Server) sandboxRun(w http.ResponseWriter, r *http.Request) {
 }
 
 // sandboxAccessProvider is implemented by knowledge services that can
-// return raw property access fields for sandbox simulation.
+// return raw property access fields for sandbox simulation, honoring the
+// property door code mode for an optional reservation.
 type sandboxAccessProvider interface {
-	SandboxAccessDetails(ctx context.Context, tenantID, propertyID uuid.UUID) (knowledge.AccessDetails, error)
+	SandboxAccessDetailsForReservation(ctx context.Context, tenantID, propertyID uuid.UUID, reservationID *uuid.UUID) (knowledge.AccessDetails, error)
 }
 
 // applySandboxWindow adjusts access fields for a sandbox turn only. Inside
@@ -203,11 +205,16 @@ func (s *Server) applySandboxWindow(ctx context.Context, tenantID, propertyID uu
 	if propertyID == uuid.Nil {
 		return pc
 	}
-	details, ok := s.sandboxAccessDetails(ctx, tenantID, propertyID)
+	details, ok := s.sandboxAccessDetails(ctx, tenantID, propertyID, pc.ReservationID)
 	if !ok {
 		return pc
 	}
-	if pc.DoorCode == "" {
+	if details.DoorCodeMode != "" {
+		pc.DoorCodeMode = details.DoorCodeMode
+	}
+	if details.DoorCodeMode == knowledge.DoorCodeModeNone {
+		pc.DoorCode = ""
+	} else if pc.DoorCode == "" {
 		pc.DoorCode = details.DoorCode
 	}
 	if pc.WifiName == "" {
@@ -222,21 +229,33 @@ func (s *Server) applySandboxWindow(ctx context.Context, tenantID, propertyID uu
 	return pc
 }
 
-func (s *Server) sandboxAccessDetails(ctx context.Context, tenantID, propertyID uuid.UUID) (knowledge.AccessDetails, bool) {
+func (s *Server) sandboxAccessDetails(ctx context.Context, tenantID, propertyID uuid.UUID, reservationID *uuid.UUID) (knowledge.AccessDetails, bool) {
 	if provider, ok := s.knowledge.(sandboxAccessProvider); ok {
-		if details, err := provider.SandboxAccessDetails(ctx, tenantID, propertyID); err == nil {
+		if details, err := provider.SandboxAccessDetailsForReservation(ctx, tenantID, propertyID, reservationID); err == nil {
 			return details, true
 		}
+		return knowledge.AccessDetails{}, false
 	}
 	if s.pool == nil {
 		return knowledge.AccessDetails{}, false
 	}
 	prop, err := s.getProperty(ctx, tenantID, propertyID)
-	if err != nil || prop == nil {
+	if err != nil || prop == nil || prop.ArchivedAt != nil {
 		return knowledge.AccessDetails{}, false
 	}
+	// Fallback without a mode-aware knowledge service: never release a stored
+	// code for none or phone_last4 modes (fail closed).
+	doorCode := prop.DoorCode
+	mode := prop.DoorCodeMode
+	if mode == "" {
+		mode = knowledge.DoorCodeModeFixed
+	}
+	if mode != knowledge.DoorCodeModeFixed {
+		doorCode = ""
+	}
 	return knowledge.AccessDetails{
-		DoorCode:           prop.DoorCode,
+		DoorCode:           doorCode,
+		DoorCodeMode:       mode,
 		WifiName:           prop.WifiName,
 		WifiPassword:       prop.WifiPassword,
 		AccessInstructions: prop.AccessInstructions,

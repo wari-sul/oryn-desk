@@ -22,7 +22,7 @@ import (
 var tenantTables = []string{
 	"tenants", "memberships", "sessions", "integrations", "properties",
 	"property_knowledge", "guests", "reservations", "conversations", "messages",
-	"drafts", "action_items", "ai_turns", "audit_log", "jobs",
+	"drafts", "action_items", "ai_turns", "audit_log", "jobs", "test_chat_links",
 }
 
 func tenantCol(table string) string {
@@ -119,6 +119,7 @@ func insertGraph(t *testing.T, ctx context.Context, owner *pgx.Conn, tenantID, u
 		"ai_turn":      uuid.New(),
 		"audit":        uuid.New(),
 		"session":      uuid.New(),
+		"test_link":    uuid.New(),
 	}
 	ownerScoped(t, ctx, owner, tenantID, func(tx pgx.Tx) error {
 		stmts := []string{
@@ -138,6 +139,7 @@ func insertGraph(t *testing.T, ctx context.Context, owner *pgx.Conn, tenantID, u
 			fmt.Sprintf(`INSERT INTO ai_turns (id, tenant_id, conversation_id, trigger_message_id, model) VALUES ('%s', '%s', '%s', '%s', 'fake')`, ids["ai_turn"], tenantID, ids["conversation"], ids["message"]),
 			fmt.Sprintf(`INSERT INTO audit_log (id, tenant_id, actor_user_id, action) VALUES ('%s', '%s', '%s', 'seed')`, ids["audit"], tenantID, uid),
 			fmt.Sprintf(`INSERT INTO jobs (tenant_id, kind, payload) VALUES ('%s', 'sync.integration', '{}')`, tenantID),
+			fmt.Sprintf(`INSERT INTO test_chat_links (id, tenant_id, property_id, guest_id, reservation_id, conversation_id, token_hash, expires_at, created_by_user_id) VALUES ('%s', '%s', '%s', '%s', '%s', '%s', 'hash-%s', now() + interval '1 hour', '%s')`, ids["test_link"], tenantID, ids["property"], ids["guest"], ids["reservation"], ids["conversation"], tag, uid),
 		}
 		for _, s := range stmts {
 			if _, err := tx.Exec(ctx, s); err != nil {
@@ -575,7 +577,7 @@ func TestSecurityDefinerFunctions(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"desk_auth_list_memberships", "desk_auth_lookup_session", "desk_auth_lookup_user", "desk_claim_jobs", "desk_cleanup_expired", "desk_list_active_integrations", "desk_list_tenant_members", "desk_resolve_integration"}
+		want := []string{"desk_auth_list_memberships", "desk_auth_lookup_session", "desk_auth_lookup_user", "desk_claim_jobs", "desk_cleanup_expired", "desk_list_active_integrations", "desk_list_tenant_members", "desk_resolve_integration", "desk_testchat_lookup"}
 		var names []string
 		for _, f := range fns {
 			names = append(names, f.name)

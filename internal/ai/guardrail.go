@@ -137,6 +137,9 @@ func CheckGuardrail(reply string, ctx knowledge.PropertyContext, toolOutputs []s
 	}
 	for _, v := range []string{ctx.DoorCode, ctx.WifiName, ctx.WifiPassword} {
 		if ctx.AccessEligible && v != "" {
+			if v == ctx.DoorCode && ctx.DoorCodeMode == knowledge.DoorCodeModeNone {
+				continue
+			}
 			groundedTokens[strings.ToLower(v)] = true
 		}
 	}
@@ -491,9 +494,12 @@ func looksLikeCredentialToken(token string) bool {
 
 func groundedCorpus(ctx knowledge.PropertyContext, toolOutputs []string) []string {
 	corpus := []string{
-		ctx.PropertyName, ctx.PropertyAddress, ctx.GuestName,
+		ctx.PropertyName, ctx.GuestName,
 		ctx.CheckInTime, ctx.CheckOutTime, ctx.HouseRules,
 		ctx.TotalAmount, ctx.Currency, ctx.ReservationStatus, ctx.HostTone,
+	}
+	if addressVisible(ctx) {
+		corpus = append(corpus, ctx.PropertyAddress)
 	}
 	if ctx.CheckIn != nil {
 		corpus = append(corpus, formatInPropertyTZ(*ctx.CheckIn, ctx.Timezone), formatPropertyDate(*ctx.CheckIn, ctx.Timezone))
@@ -502,10 +508,18 @@ func groundedCorpus(ctx knowledge.PropertyContext, toolOutputs []string) []strin
 		corpus = append(corpus, formatInPropertyTZ(*ctx.CheckOut, ctx.Timezone), formatPropertyDate(*ctx.CheckOut, ctx.Timezone))
 	}
 	for _, item := range ctx.Knowledge.Items {
-		corpus = append(corpus, item.Source, item.FreeText, string(item.Fields))
+		// Host-only knowledge never grounds a guest-facing claim, and host
+		// reply instructions are deliberately excluded from the corpus.
+		if !knowledge.GuestVisible(item.Visibility) {
+			continue
+		}
+		corpus = append(corpus, item.Source, item.Title, item.FreeText, string(item.Fields))
 	}
 	if ctx.AccessEligible {
-		corpus = append(corpus, ctx.DoorCode, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
+		if ctx.DoorCodeMode != knowledge.DoorCodeModeNone {
+			corpus = append(corpus, ctx.DoorCode)
+		}
+		corpus = append(corpus, ctx.WifiName, ctx.WifiPassword, ctx.AccessInstructions)
 	}
 	return append(corpus, toolOutputs...)
 }
