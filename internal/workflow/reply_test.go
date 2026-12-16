@@ -2,7 +2,6 @@ package workflow_test
 
 import (
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -118,12 +117,18 @@ func TestReplyManualSendAndSetProperty(t *testing.T) {
 				newProp, tenantA, "prop-new", "New Place")
 			return err
 		})
-		if err := reply.SetConversationProperty(e.ctx, tenantA, s.conversationID, newProp, userA); err != nil {
+		unrouted := uuid.New()
+		ownerScoped(t, e, tenantA, func(tx pgx.Tx) error {
+			_, err := tx.Exec(e.ctx, `INSERT INTO conversations (id, tenant_id, status) VALUES ($1, $2, 'open')`,
+				unrouted, tenantA)
+			return err
+		})
+		if err := reply.SetConversationProperty(e.ctx, tenantA, unrouted, newProp, userA); err != nil {
 			t.Fatalf("set property: %v", err)
 		}
 		var propID uuid.UUID
 		err = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
-			return tx.QueryRow(e.ctx, `SELECT property_id FROM conversations WHERE id = $1`, s.conversationID).Scan(&propID)
+			return tx.QueryRow(e.ctx, `SELECT property_id FROM conversations WHERE id = $1`, unrouted).Scan(&propID)
 		})
 		if err != nil {
 			t.Fatalf("load conversation: %v", err)
@@ -131,7 +136,16 @@ func TestReplyManualSendAndSetProperty(t *testing.T) {
 		if propID != newProp {
 			t.Fatalf("property = %s, want %s", propID, newProp)
 		}
-		if err := reply.SetConversationProperty(e.ctx, tenantA, s.conversationID, uuid.New(), userA); !errors.Is(err, workflow.ErrNotFound) {
+		if err := reply.SetConversationProperty(e.ctx, tenantA, unrouted, newProp, userA); !errors.Is(err, workflow.ErrConflict) {
+			t.Fatalf("second set err = %v, want ErrConflict", err)
+		}
+		if err := reply.SetConversationProperty(e.ctx, tenantA, s.conversationID, newProp, userA); !errors.Is(err, workflow.ErrConflict) {
+			t.Fatalf("routed set err = %v, want ErrConflict", err)
+		}
+		if n := auditCount(t, e, tenantA, "conversation.property.set", unrouted.String()); n != 1 {
+			t.Fatalf("property.set audit = %d, want 1", n)
+		}
+		if err := reply.SetConversationProperty(e.ctx, tenantA, unrouted, uuid.New(), userA); !errors.Is(err, workflow.ErrNotFound) {
 			t.Fatalf("unknown property err = %v, want ErrNotFound", err)
 		}
 	})
@@ -145,30 +159,12 @@ func TestReplyRetryFailedMessage(t *testing.T) {
 		if err != nil {
 			t.Fatalf("manual reply: %v", err)
 		}
-		ownerScoped(t, e, tenantA, func(tx pgx.Tx) error {
-			_, err := tx.Exec(e.ctx, `UPDATE messages SET status = 'failed' WHERE id = $1`, msgID)
-			return err
-		})
+		failSend(t, e, msgID, "send-manual:"+msgID.String())
 		if err := reply.RetryFailedMessage(e.ctx, tenantA, s.conversationID, msgID, userA); err != nil {
 			t.Fatalf("retry: %v", err)
 		}
-		var status string
-		err = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
-			return tx.QueryRow(e.ctx, `SELECT status FROM messages WHERE id = $1`, msgID).Scan(&status)
-		})
-		if err != nil {
-			t.Fatalf("load retried: %v", err)
-		}
-		if status != "queued" {
-			t.Fatalf("status = %s, want queued", status)
-		}
-		var found bool
-		err = store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
-			return tx.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM jobs WHERE kind = $1 AND payload::text LIKE $2)`,
-				events.JobSendMessage, "%"+strings.ReplaceAll(msgID.String(), "-", "_")+"%").Scan(&found)
-		})
-		_ = found
-		_ = err
+		assertMessageStatus(t, e, tenantA, msgID, "queued")
+		assertQueuedSendJobs(t, e, tenantA, 1)
 		if n := auditCount(t, e, tenantA, "message.retry", msgID.String()); n != 1 {
 			t.Fatalf("message.retry audit = %d, want 1", n)
 		}
@@ -176,4 +172,76 @@ func TestReplyRetryFailedMessage(t *testing.T) {
 			t.Fatalf("second retry err = %v, want ErrConflict", err)
 		}
 	})
+}
+
+// TestReplyRetryFailedMessageTwice fails a draft-based message twice. The
+// first retry enqueues a send-retry job; when that job dies, the second
+// retry must revive it instead of silently leaving the message queued with
+// no job.
+func TestReplyRetryFailedMessageTwice(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e testEnv) {
+		s := seedTenant(t, e, tenantA, userA, "a")
+		reply := replyService(e)
+		draftID := insertDraft(t, e, tenantA, s.conversationID, &s.messageID, "Draft", "en", "draft", baseTime.Add(3*time.Hour))
+		if err := reply.SendDraftReply(e.ctx, tenantA, s.conversationID, draftID, userA, "Draft"); err != nil {
+			t.Fatalf("send draft: %v", err)
+		}
+		var msgID uuid.UUID
+		err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `SELECT id FROM messages WHERE tenant_id = $1 AND conversation_id = $2 AND direction = 'outbound'`,
+				tenantA, s.conversationID).Scan(&msgID)
+		})
+		if err != nil {
+			t.Fatalf("load outbound: %v", err)
+		}
+		failSend(t, e, msgID, "send:"+draftID.String())
+		if err := reply.RetryFailedMessage(e.ctx, tenantA, s.conversationID, msgID, userA); err != nil {
+			t.Fatalf("retry 1: %v", err)
+		}
+		assertMessageStatus(t, e, tenantA, msgID, "queued")
+		assertQueuedSendJobs(t, e, tenantA, 1)
+		failSend(t, e, msgID, "send-retry:"+msgID.String())
+		if err := reply.RetryFailedMessage(e.ctx, tenantA, s.conversationID, msgID, userA); err != nil {
+			t.Fatalf("retry 2: %v", err)
+		}
+		assertMessageStatus(t, e, tenantA, msgID, "queued")
+		assertQueuedSendJobs(t, e, tenantA, 1)
+		if n := auditCount(t, e, tenantA, "message.retry", msgID.String()); n != 2 {
+			t.Fatalf("message.retry audit = %d, want 2", n)
+		}
+	})
+}
+
+// failSend marks a message failed and its send job dead, as the worker
+// leaves them after a terminal send failure.
+func failSend(t *testing.T, e testEnv, msgID uuid.UUID, dedupe string) {
+	t.Helper()
+	ownerScoped(t, e, tenantA, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(e.ctx, `UPDATE messages SET status = 'failed' WHERE id = $1`, msgID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(e.ctx, `UPDATE jobs SET status = 'dead' WHERE tenant_id = $1 AND dedupe_key = $2`, tenantA, dedupe)
+		return err
+	})
+}
+
+func assertMessageStatus(t *testing.T, e testEnv, tenantID, msgID uuid.UUID, want string) {
+	t.Helper()
+	var status string
+	err := store.WithTenantTx(e.ctx, e.pool, tenantID, func(tx pgx.Tx) error {
+		return tx.QueryRow(e.ctx, `SELECT status FROM messages WHERE id = $1`, msgID).Scan(&status)
+	})
+	if err != nil {
+		t.Fatalf("load message status: %v", err)
+	}
+	if status != want {
+		t.Fatalf("status = %s, want %s", status, want)
+	}
+}
+
+func assertQueuedSendJobs(t *testing.T, e testEnv, tenantID uuid.UUID, want int) {
+	t.Helper()
+	if n := countScoped(t, e, tenantID, `SELECT count(*) FROM jobs WHERE kind = $1 AND status = 'queued'`, events.JobSendMessage); n != want {
+		t.Fatalf("queued send jobs = %d, want %d", n, want)
+	}
 }

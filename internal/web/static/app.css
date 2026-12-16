@@ -81,11 +81,14 @@
 #htmx-error { margin-bottom: 1rem; }
 .htmx-loading { display: inline-flex; align-items: center; }
 
-/* Top bar stays a single header on mobile. */
+/* Top bar stays a single header on mobile: collapse the sidebar's own bar
+   to zero height (the .navbar min-height would otherwise render a second
+   blank 56px bar) and let the topbar header own the viewport top. */
 .topbar .navbar-toggler { border: 0; }
 @media (max-width: 991.98px) {
-  .navbar-vertical .navbar-brand { display: none; }
-  .navbar-vertical .container-fluid { padding-top: 0; padding-bottom: 0; }
+  aside.navbar-vertical { min-height: 0; border: 0; padding-top: 0; padding-bottom: 0; }
+  aside.navbar-vertical > .container-fluid { min-height: 0; padding-top: 0; padding-bottom: 0; }
+  aside.navbar-vertical .navbar-brand { display: none; }
 }
 
 /* Inbox mobile: list screen then thread screen with back link. */

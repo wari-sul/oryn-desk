@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/wari-sul/oryn-desk/internal/events"
@@ -89,6 +90,16 @@ func (s *PGReplyService) SendDraftReply(ctx context.Context, tenantID, conversat
 		return err
 	}
 	return store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		// Lock the conversation before the draft: the draft worker takes
+		// the same order, so Send never deadlocks against a new draft.
+		var one int
+		if err := tx.QueryRow(ctx, `SELECT 1 FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+			tenantID, conversationID).Scan(&one); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("%w: conversation %s", ErrNotFound, conversationID)
+			}
+			return fmt.Errorf("workflow: lock conversation: %w", err)
+		}
 		var lockedConvID uuid.UUID
 		var language, status string
 		err := tx.QueryRow(ctx, `
@@ -197,7 +208,7 @@ func (s *PGReplyService) SendManualReply(ctx context.Context, tenantID, conversa
 
 // SetConversationProperty routes an unrouted thread to a property so the
 // host can reply with grounded facts. The property must belong to the
-// tenant.
+// tenant, and the thread must not already have one.
 func (s *PGReplyService) SetConversationProperty(ctx context.Context, tenantID, conversationID, propertyID, actorUserID uuid.UUID) error {
 	if propertyID == uuid.Nil {
 		return fmt.Errorf("%w: property must not be empty", ErrValidation)
@@ -210,6 +221,18 @@ func (s *PGReplyService) SetConversationProperty(ctx context.Context, tenantID, 
 		}
 		if !exists {
 			return fmt.Errorf("%w: property %s", ErrNotFound, propertyID)
+		}
+		var current pgtype.UUID
+		err := tx.QueryRow(ctx, `SELECT property_id FROM conversations WHERE tenant_id = $1 AND id = $2 FOR UPDATE`,
+			tenantID, conversationID).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: conversation %s", ErrNotFound, conversationID)
+		}
+		if err != nil {
+			return fmt.Errorf("workflow: lock conversation: %w", err)
+		}
+		if current.Valid {
+			return fmt.Errorf("%w: conversation %s already routed", ErrConflict, conversationID)
 		}
 		ct, err := tx.Exec(ctx, `UPDATE conversations SET property_id = $3 WHERE tenant_id = $1 AND id = $2`,
 			tenantID, conversationID, propertyID)
@@ -251,11 +274,19 @@ func (s *PGReplyService) RetryFailedMessage(ctx context.Context, tenantID, conve
 			tenantID, messageID); err != nil {
 			return fmt.Errorf("workflow: requeue failed message: %w", err)
 		}
-		requeued, err := queue.RequeueDead(ctx, tx, tenantID, "send-manual:"+messageID.String())
+		// Revive a dead send job under either key the message may have
+		// used: manual sends use send-manual:, a retried draft send uses
+		// send-retry:. Requeue before enqueueing so a dead row never
+		// blocks Enqueue's dedupe without creating a live job.
+		requeuedManual, err := queue.RequeueDead(ctx, tx, tenantID, "send-manual:"+messageID.String())
 		if err != nil {
 			return err
 		}
-		if !requeued {
+		requeuedRetry, err := queue.RequeueDead(ctx, tx, tenantID, "send-retry:"+messageID.String())
+		if err != nil {
+			return err
+		}
+		if !requeuedManual && !requeuedRetry {
 			var draftID uuid.UUID
 			_ = tx.QueryRow(ctx, `SELECT id FROM drafts WHERE tenant_id = $1 AND sent_message_id = $2 ORDER BY created_at DESC LIMIT 1`,
 				tenantID, messageID).Scan(&draftID)
@@ -267,8 +298,12 @@ func (s *PGReplyService) RetryFailedMessage(ctx context.Context, tenantID, conve
 			if err != nil {
 				return fmt.Errorf("workflow: marshal resend payload: %w", err)
 			}
-			if _, _, err := queue.Enqueue(ctx, tx, tenantID, events.JobSendMessage, payload, "send-retry:"+messageID.String(), time.Time{}); err != nil {
+			_, created, err := queue.Enqueue(ctx, tx, tenantID, events.JobSendMessage, payload, "send-retry:"+messageID.String(), time.Time{})
+			if err != nil {
 				return fmt.Errorf("workflow: enqueue resend: %w", err)
+			}
+			if !created {
+				return fmt.Errorf("%w: send job for message %s already exists", ErrConflict, messageID)
 			}
 		}
 		meta, _ := json.Marshal(map[string]string{"message_id": messageID.String()})
