@@ -72,6 +72,7 @@ type Property struct {
 	ArchivedAt            *time.Time      `json:"archived_at,omitempty"`
 	AIRepliesEnabled      bool            `json:"ai_replies_enabled"`
 	ReplyInstructions     string          `json:"reply_instructions"`
+	HoldTopics            []string        `json:"hold_topics"`
 	HostTone              string          `json:"host_tone"`
 	WifiName              string          `json:"wifi_name"`
 	WifiPassword          string          `json:"-"`

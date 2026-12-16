@@ -2,7 +2,9 @@ package properties_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -249,6 +251,101 @@ func TestSyncDoesNotUnarchive(t *testing.T) {
 		}
 		if got.Name != "Sunny Loft" {
 			t.Errorf("name after sync = %q, want mock name (sync still updates)", got.Name)
+		}
+	})
+}
+
+func TestHoldTopicsSettingsValidationAuditAndIsolation(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenantAndActor(t, e, tenantA, "ta")
+		seedTenantAndActor(t, e, tenantB, "tb")
+		ctx := e.ctx
+
+		prop, err := e.svc.CreateProperty(ctx, tenantA, actorID, properties.CreateInput{Name: "Hold Loft"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(prop.HoldTopics) != 0 {
+			t.Fatalf("default HoldTopics = %v, want empty", prop.HoldTopics)
+		}
+
+		// Canonical order, trim/case normalization, and deduplication.
+		topics := []string{" Pets ", "early_late", "PETS", "cancellation"}
+		updated, err := e.svc.UpdateReplySettings(ctx, tenantA, prop.ID, actorID, properties.ReplySettingsInput{
+			HoldTopics: &topics,
+		})
+		if err != nil {
+			t.Fatalf("UpdateReplySettings hold_topics: %v", err)
+		}
+		want := []string{"early_late", "pets", "cancellation"}
+		if !reflect.DeepEqual(updated.HoldTopics, want) {
+			t.Fatalf("HoldTopics = %v, want %v", updated.HoldTopics, want)
+		}
+
+		// Partial update with nil HoldTopics preserves existing hold topics.
+		toneOnly, err := e.svc.UpdateReplySettings(ctx, tenantA, prop.ID, actorID, properties.ReplySettingsInput{
+			HostTone: strPtr("concise_friendly"),
+		})
+		if err != nil {
+			t.Fatalf("UpdateReplySettings tone only: %v", err)
+		}
+		if !reflect.DeepEqual(toneOnly.HoldTopics, want) {
+			t.Fatalf("HoldTopics after tone-only update = %v, want %v", toneOnly.HoldTopics, want)
+		}
+
+		// Invalid hold topics fail validation without changing stored state.
+		for _, bad := range [][]string{{"unknown"}, {"early_late", ""}, {"refund"}} {
+			b := bad
+			if _, err := e.svc.UpdateReplySettings(ctx, tenantA, prop.ID, actorID, properties.ReplySettingsInput{
+				HoldTopics: &b,
+			}); !errors.Is(err, properties.ErrValidation) {
+				t.Errorf("HoldTopics %v err = %v, want ErrValidation", bad, err)
+			}
+		}
+		afterBad, err := e.svc.GetProperty(ctx, tenantA, prop.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(afterBad.HoldTopics, want) {
+			t.Fatalf("HoldTopics after validation failure = %v, want %v", afterBad.HoldTopics, want)
+		}
+
+		// Tenant isolation: tenant B cannot update tenant A's hold topics.
+		clear := []string{}
+		if _, err := e.svc.UpdateReplySettings(ctx, tenantB, prop.ID, actorID, properties.ReplySettingsInput{
+			HoldTopics: &clear,
+		}); !errors.Is(err, properties.ErrNotFound) {
+			t.Errorf("tenant B UpdateReplySettings err = %v, want ErrNotFound", err)
+		}
+
+		// Explicit empty slice clears hold topics.
+		cleared, err := e.svc.UpdateReplySettings(ctx, tenantA, prop.ID, actorID, properties.ReplySettingsInput{
+			HoldTopics: &clear,
+		})
+		if err != nil {
+			t.Fatalf("clear HoldTopics: %v", err)
+		}
+		if len(cleared.HoldTopics) != 0 {
+			t.Fatalf("cleared HoldTopics = %v, want empty", cleared.HoldTopics)
+		}
+
+		// Audit entry records changed_fields including hold_topics.
+		var metaRaw []byte
+		err = store.WithTenantTx(ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `
+				SELECT metadata FROM audit_log
+				WHERE tenant_id = $1 AND action = 'property.reply_settings_updated' AND target = $2
+				ORDER BY created_at ASC LIMIT 1`, tenantA, prop.ID.String()).Scan(&metaRaw)
+		})
+		if err != nil {
+			t.Fatalf("query audit: %v", err)
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(metaRaw, &meta); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := meta["hold_topics"]; !ok {
+			t.Errorf("audit metadata missing hold_topics: %s", string(metaRaw))
 		}
 	})
 }

@@ -338,3 +338,18 @@ func TestAssembleContextDoorCodeModes(t *testing.T) {
 		}
 	})
 }
+
+func TestAssembleContextIncludesHoldTopics(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenant(t, e, tenantA, "a")
+		prop := seedProperty(t, e, tenantA)
+		execOwner(t, e, tenantA, `UPDATE properties SET hold_topics = ARRAY['early_late', 'pets']::text[] WHERE tenant_id = $1 AND id = $2`, tenantA, prop)
+		pc, err := e.svc.AssembleContext(e.ctx, tenantA, prop, nil, time.Now().UTC())
+		if err != nil {
+			t.Fatalf("AssembleContext: %v", err)
+		}
+		if len(pc.HoldTopics) != 2 || pc.HoldTopics[0] != "early_late" || pc.HoldTopics[1] != "pets" {
+			t.Fatalf("HoldTopics = %v, want [early_late pets]", pc.HoldTopics)
+		}
+	})
+}

@@ -129,6 +129,13 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 		guardrail.EscalationCategory = category
 	}
 
+	detectedTopics := DetectHoldTopics(req.GuestMessage)
+	heldTopics := MatchHeldTopics(req.GuestMessage, req.Context.HoldTopics)
+	holdTopic := ""
+	if len(heldTopics) > 0 {
+		holdTopic = heldTopics[0]
+	}
+
 	latencyMs := int(time.Since(started).Milliseconds())
 	requestJSON := mustJSON(sanitizedTurnRequest(req, lang))
 	responseJSON := mustJSON(map[string]any{
@@ -138,6 +145,9 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 		"guardrail":           guardrail,
 		"escalated":           escalated,
 		"escalation_category": category,
+		"detected_topics":     detectedTopics,
+		"held_topics":         heldTopics,
+		"hold_topic":          holdTopic,
 	})
 	if err := e.insertTurn(ctx, req, requestJSON, responseJSON, guardrail, latencyMs, model, promptTokens, completionTokens, escalated, category); err != nil {
 		return TurnResult{}, err
@@ -149,6 +159,9 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 		Guardrail:          guardrail,
 		Escalated:          escalated,
 		EscalationCategory: category,
+		DetectedTopics:     detectedTopics,
+		HeldTopics:         heldTopics,
+		HoldTopic:          holdTopic,
 		LatencyMs:          latencyMs,
 		PromptTokens:       promptTokens,
 		CompletionTokens:   completionTokens,
@@ -247,6 +260,9 @@ func sanitizedTurnRequest(req TurnRequest, lang string) map[string]any {
 	}
 	if req.ConversationID != uuid.Nil {
 		out["conversation_id"] = req.ConversationID.String()
+	}
+	if len(req.Context.HoldTopics) > 0 {
+		out["hold_topics"] = req.Context.HoldTopics
 	}
 	if req.Context.PropertyID != uuid.Nil {
 		out["property_id"] = req.Context.PropertyID.String()
