@@ -13,10 +13,11 @@ import (
 // tools are allowlisted functions executed by the engine under tenant scope.
 
 type ChatMessage struct {
-	Role       string     `json:"role"` // system|user|assistant|tool
-	Content    string     `json:"content"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
-	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
+	Role             string     `json:"role"` // system|user|assistant|tool
+	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 }
 
 type ToolDef struct {
@@ -39,6 +40,7 @@ type CompletionRequest struct {
 
 type CompletionResponse struct {
 	Content          string     `json:"content"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
 	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
 	PromptTokens     int        `json:"prompt_tokens"`
 	CompletionTokens int        `json:"completion_tokens"`

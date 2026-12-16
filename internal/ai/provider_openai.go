@@ -13,27 +13,50 @@ import (
 
 // OpenAIProvider calls any OpenAI-compatible chat completions endpoint.
 type OpenAIProvider struct {
-	baseURL string
-	apiKey  string
-	model   string
-	client  *http.Client
+	baseURL         string
+	apiKey          string
+	model           string
+	thinking        string
+	reasoningEffort string
+	client          *http.Client
+}
+
+// OpenAIProviderOptions configures the OpenAI-compatible provider.
+type OpenAIProviderOptions struct {
+	BaseURL         string
+	APIKey          string
+	Model           string
+	Thinking        string
+	ReasoningEffort string
+	Client          *http.Client
 }
 
 func NewOpenAIProvider(baseURL, apiKey, model string, client *http.Client) *OpenAIProvider {
-	if strings.TrimSpace(baseURL) == "" {
-		baseURL = "https://api.deepseek.com/v1"
+	return NewOpenAIProviderWithOptions(OpenAIProviderOptions{
+		BaseURL: baseURL, APIKey: apiKey, Model: model, Client: client,
+	})
+}
+
+func NewOpenAIProviderWithOptions(opts OpenAIProviderOptions) *OpenAIProvider {
+	baseURL := strings.TrimSpace(opts.BaseURL)
+	if baseURL == "" {
+		baseURL = "https://api.deepseek.com"
 	}
-	if strings.TrimSpace(model) == "" {
-		model = "deepseek-chat"
+	model := strings.TrimSpace(opts.Model)
+	if model == "" {
+		model = "deepseek-flash"
 	}
+	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: 30 * time.Second}
+		client = &http.Client{Timeout: 60 * time.Second}
 	}
 	return &OpenAIProvider{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		apiKey:  apiKey,
-		model:   model,
-		client:  client,
+		baseURL:         strings.TrimRight(baseURL, "/"),
+		apiKey:          opts.APIKey,
+		model:           model,
+		thinking:        strings.ToLower(strings.TrimSpace(opts.Thinking)),
+		reasoningEffort: strings.ToLower(strings.TrimSpace(opts.ReasoningEffort)),
+		client:          client,
 	}
 }
 
@@ -47,10 +70,11 @@ type wireToolCall struct {
 }
 
 type wireMessage struct {
-	Role       string         `json:"role"`
-	Content    string         `json:"content,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
-	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
+	Role             string         `json:"role"`
+	Content          string         `json:"content,omitempty"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
+	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
 }
 
 type wireToolDef struct {
@@ -62,19 +86,26 @@ type wireToolDef struct {
 	} `json:"function"`
 }
 
+type wireThinking struct {
+	Type string `json:"type"`
+}
+
 type wireRequest struct {
-	Model    string        `json:"model"`
-	Messages []wireMessage `json:"messages"`
-	Tools    []wireToolDef `json:"tools,omitempty"`
-	Stream   bool          `json:"stream"`
+	Model           string        `json:"model"`
+	Messages        []wireMessage `json:"messages"`
+	Tools           []wireToolDef `json:"tools,omitempty"`
+	Stream          bool          `json:"stream"`
+	Thinking        *wireThinking `json:"thinking,omitempty"`
+	ReasoningEffort string        `json:"reasoning_effort,omitempty"`
 }
 
 type wireResponse struct {
 	Model   string `json:"model"`
 	Choices []struct {
 		Message struct {
-			Content   string         `json:"content"`
-			ToolCalls []wireToolCall `json:"tool_calls"`
+			Content          string         `json:"content"`
+			ReasoningContent string         `json:"reasoning_content"`
+			ToolCalls        []wireToolCall `json:"tool_calls"`
 		} `json:"message"`
 	} `json:"choices"`
 	Usage struct {
@@ -89,8 +120,19 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req CompletionRequest) (C
 		model = p.model
 	}
 	wire := wireRequest{Model: model, Stream: false}
+	if p.thinking != "" {
+		wire.Thinking = &wireThinking{Type: p.thinking}
+	}
+	if p.reasoningEffort != "" {
+		wire.ReasoningEffort = p.reasoningEffort
+	}
 	for _, msg := range req.Messages {
-		wm := wireMessage{Role: msg.Role, Content: msg.Content, ToolCallID: msg.ToolCallID}
+		wm := wireMessage{
+			Role:             msg.Role,
+			Content:          msg.Content,
+			ReasoningContent: msg.ReasoningContent,
+			ToolCallID:       msg.ToolCallID,
+		}
 		for _, tc := range msg.ToolCalls {
 			wm.ToolCalls = append(wm.ToolCalls, toWireToolCall(tc))
 		}
@@ -108,7 +150,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	if err != nil {
 		return CompletionResponse{}, fmt.Errorf("ai: marshal completion request: %w", err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
@@ -140,6 +182,7 @@ func (p *OpenAIProvider) Complete(ctx context.Context, req CompletionRequest) (C
 	msg := parsed.Choices[0].Message
 	out := CompletionResponse{
 		Content:          msg.Content,
+		ReasoningContent: msg.ReasoningContent,
 		PromptTokens:     parsed.Usage.PromptTokens,
 		CompletionTokens: parsed.Usage.CompletionTokens,
 		Model:            parsed.Model,

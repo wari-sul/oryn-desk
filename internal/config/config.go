@@ -20,6 +20,8 @@ type Config struct {
 	LLMBaseURL           string
 	LLMAPIKey            string
 	LLMModel             string
+	LLMThinking          string
+	LLMReasoningEffort   string
 	DemoOwnerEmail       string
 	DemoOwnerPassword    string
 	WorkerID             string
@@ -37,9 +39,11 @@ func Load() (Config, error) {
 		MockPMSEnabled:       envBool("MOCK_PMS_ENABLED", true),
 		MockWebhookSecret:    env("MOCK_WEBHOOK_SECRET", ""),
 		PMSCredentialKey:     env("PMS_CREDENTIAL_KEY", ""),
-		LLMBaseURL:           strings.TrimRight(env("LLM_BASE_URL", "https://api.deepseek.com/v1"), "/"),
+		LLMBaseURL:           strings.TrimRight(env("LLM_BASE_URL", "https://api.deepseek.com"), "/"),
 		LLMAPIKey:            env("LLM_API_KEY", ""),
-		LLMModel:             env("LLM_MODEL", "deepseek-chat"),
+		LLMModel:             env("LLM_MODEL", "deepseek-flash"),
+		LLMThinking:          strings.ToLower(strings.TrimSpace(env("LLM_THINKING", ""))),
+		LLMReasoningEffort:   strings.ToLower(strings.TrimSpace(env("LLM_REASONING_EFFORT", ""))),
 		DemoOwnerEmail:       env("DEMO_OWNER_EMAIL", "owner@demo.oryn.local"),
 		DemoOwnerPassword:    env("DEMO_OWNER_PASSWORD", ""),
 		WorkerID:             env("WORKER_ID", "worker-1"),

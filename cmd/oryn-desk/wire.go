@@ -30,7 +30,13 @@ func buildServices(pool *pgxpool.Pool, cfg config.Config) (appServices, error) {
 		provider = ai.NewFakeProvider()
 		model = "fake"
 	} else {
-		provider = ai.NewOpenAIProvider(cfg.LLMBaseURL, cfg.LLMAPIKey, cfg.LLMModel, nil)
+		provider = ai.NewOpenAIProviderWithOptions(ai.OpenAIProviderOptions{
+			BaseURL:         cfg.LLMBaseURL,
+			APIKey:          cfg.LLMAPIKey,
+			Model:           cfg.LLMModel,
+			Thinking:        cfg.LLMThinking,
+			ReasoningEffort: cfg.LLMReasoningEffort,
+		})
 	}
 	engine := ai.NewEngine(pool, provider, model)
 

@@ -296,11 +296,11 @@ func TestRunEvalDefaultCases(t *testing.T) {
 
 func TestOpenAIProviderDefaultsAndWire(t *testing.T) {
 	p := NewOpenAIProvider("", "", "", nil)
-	if p.baseURL != "https://api.deepseek.com/v1" || p.model != "deepseek-chat" {
+	if p.baseURL != "https://api.deepseek.com" || p.model != "deepseek-flash" {
 		t.Fatalf("defaults = %q/%q", p.baseURL, p.model)
 	}
-	if p.client.Timeout != 30*time.Second {
-		t.Fatalf("timeout = %v, want 30s", p.client.Timeout)
+	if p.client.Timeout != 60*time.Second {
+		t.Fatalf("timeout = %v, want 60s", p.client.Timeout)
 	}
 
 	var gotAuth, gotPath string
@@ -360,6 +360,102 @@ func TestOpenAIProviderDefaultsAndWire(t *testing.T) {
 	}
 }
 
+func TestOpenAIProviderThinkingAndReasoningRoundTrip(t *testing.T) {
+	var gotBodies []map[string]any
+	call := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var parsed map[string]any
+		_ = json.Unmarshal(body, &parsed)
+		gotBodies = append(gotBodies, parsed)
+		w.Header().Set("Content-Type", "application/json")
+		if call == 0 {
+			call++
+			_, _ = w.Write([]byte(`{"model":"deepseek-flash","choices":[{"message":{"content":"","reasoning_content":"need reservation","tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_reservation","arguments":"{}"}}]}}],"usage":{"prompt_tokens":5,"completion_tokens":4}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"model":"deepseek-flash","choices":[{"message":{"content":"Your stay is confirmed.","reasoning_content":"done"}}],"usage":{"prompt_tokens":7,"completion_tokens":3}}`))
+	}))
+	defer srv.Close()
+
+	provider := NewOpenAIProviderWithOptions(OpenAIProviderOptions{
+		BaseURL: srv.URL, APIKey: "test-key", Model: "deepseek-flash",
+		Thinking: "enabled", ReasoningEffort: "high", Client: srv.Client(),
+	})
+	first, err := provider.Complete(context.Background(), CompletionRequest{
+		Messages: []ChatMessage{{Role: "user", Content: "check reservation"}},
+		Tools:    ToolDefinitions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ReasoningContent != "need reservation" || len(first.ToolCalls) != 1 {
+		t.Fatalf("first response = %+v", first)
+	}
+	thinking, _ := gotBodies[0]["thinking"].(map[string]any)
+	if thinking["type"] != "enabled" || gotBodies[0]["reasoning_effort"] != "high" {
+		t.Fatalf("first wire thinking fields = %v / %v", gotBodies[0]["thinking"], gotBodies[0]["reasoning_effort"])
+	}
+	second, err := provider.Complete(context.Background(), CompletionRequest{
+		Messages: []ChatMessage{
+			{Role: "assistant", Content: "", ReasoningContent: first.ReasoningContent, ToolCalls: first.ToolCalls},
+			{Role: "tool", Content: `{"ok":true}`, ToolCallID: "call_1"},
+		},
+		Tools: ToolDefinitions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Content != "Your stay is confirmed." || second.ReasoningContent != "done" {
+		t.Fatalf("second response = %+v", second)
+	}
+	msgs, _ := gotBodies[1]["messages"].([]any)
+	assistant, _ := msgs[0].(map[string]any)
+	if assistant["reasoning_content"] != "need reservation" {
+		t.Fatalf("reasoning_content not passed back: %v", assistant)
+	}
+}
+
+type reasoningCaptureProvider struct {
+	calls [][]ChatMessage
+}
+
+func (p *reasoningCaptureProvider) Complete(_ context.Context, req CompletionRequest) (CompletionResponse, error) {
+	p.calls = append(p.calls, append([]ChatMessage(nil), req.Messages...))
+	if len(p.calls) == 1 {
+		return CompletionResponse{
+			Content:          "",
+			ReasoningContent: "look up reservation",
+			ToolCalls:        []ToolCall{{ID: "call_1", Name: "get_reservation", Arguments: json.RawMessage(`{}`)}},
+		}, nil
+	}
+	return CompletionResponse{Content: "Reservation confirmed.", Model: "test-model"}, nil
+}
+
+func TestEnginePassesReasoningContentBack(t *testing.T) {
+	provider := &reasoningCaptureProvider{}
+	engine := NewEngine(nil, provider, "test-model")
+	res, err := engine.RunTurn(context.Background(), TurnRequest{
+		GuestMessage: "confirm my reservation", GuestLanguage: "en", Sandbox: true,
+		Context: testContext(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DraftBody != "Reservation confirmed." || len(provider.calls) != 2 {
+		t.Fatalf("result=%q calls=%d", res.DraftBody, len(provider.calls))
+	}
+	var foundAssistant bool
+	for _, msg := range provider.calls[1] {
+		if msg.Role == "assistant" && msg.ReasoningContent == "look up reservation" {
+			foundAssistant = true
+		}
+	}
+	if !foundAssistant {
+		t.Fatalf("second call missing assistant reasoning_content: %+v", provider.calls[1])
+	}
+}
+
 func TestLiveDeepSeekSmoke(t *testing.T) {
 	if os.Getenv("LLM_LIVE_SMOKE") != "1" {
 		return
@@ -368,7 +464,13 @@ func TestLiveDeepSeekSmoke(t *testing.T) {
 	if key == "" {
 		t.Skip("LLM_API_KEY not set")
 	}
-	provider := NewOpenAIProvider(os.Getenv("LLM_BASE_URL"), key, os.Getenv("LLM_MODEL"), nil)
+	provider := NewOpenAIProviderWithOptions(OpenAIProviderOptions{
+		BaseURL:         os.Getenv("LLM_BASE_URL"),
+		APIKey:          key,
+		Model:           os.Getenv("LLM_MODEL"),
+		Thinking:        os.Getenv("LLM_THINKING"),
+		ReasoningEffort: os.Getenv("LLM_REASONING_EFFORT"),
+	})
 	resp, err := provider.Complete(context.Background(), CompletionRequest{
 		Messages: []ChatMessage{{Role: "user", Content: "Reply with the single word ok."}},
 	})
@@ -377,6 +479,53 @@ func TestLiveDeepSeekSmoke(t *testing.T) {
 	}
 	if strings.TrimSpace(strings.ToLower(resp.Content)) == "" {
 		t.Fatal("empty live response")
+	}
+}
+
+func TestLiveDeepSeekThinkingToolRoundTrip(t *testing.T) {
+	if os.Getenv("LLM_LIVE_SMOKE") != "1" {
+		return
+	}
+	key := os.Getenv("LLM_API_KEY")
+	if key == "" {
+		t.Skip("LLM_API_KEY not set")
+	}
+	provider := NewOpenAIProviderWithOptions(OpenAIProviderOptions{
+		BaseURL:         os.Getenv("LLM_BASE_URL"),
+		APIKey:          key,
+		Model:           os.Getenv("LLM_MODEL"),
+		Thinking:        os.Getenv("LLM_THINKING"),
+		ReasoningEffort: os.Getenv("LLM_REASONING_EFFORT"),
+	})
+	prompt := "Call the get_reservation tool with {} to look up the current reservation before answering."
+	first, err := provider.Complete(context.Background(), CompletionRequest{
+		Messages: []ChatMessage{
+			{Role: "system", Content: "You must use tools when asked."},
+			{Role: "user", Content: prompt},
+		},
+		Tools: ToolDefinitions(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.ToolCalls) == 0 {
+		t.Fatalf("expected live tool call, got content=%q reasoning=%q", first.Content, first.ReasoningContent)
+	}
+	if strings.EqualFold(os.Getenv("LLM_THINKING"), "enabled") && first.ReasoningContent == "" {
+		t.Fatal("thinking enabled but reasoning_content empty")
+	}
+	msgs := []ChatMessage{
+		{Role: "system", Content: "You must use tools when asked."},
+		{Role: "user", Content: prompt},
+		{Role: "assistant", Content: first.Content, ReasoningContent: first.ReasoningContent, ToolCalls: first.ToolCalls},
+		{Role: "tool", Content: `{"ok":true,"status":"confirmed"}`, ToolCallID: first.ToolCalls[0].ID},
+	}
+	second, err := provider.Complete(context.Background(), CompletionRequest{Messages: msgs, Tools: ToolDefinitions()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(second.Content) == "" && len(second.ToolCalls) == 0 {
+		t.Fatal("empty follow-up after tool result")
 	}
 }
 
