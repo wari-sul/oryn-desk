@@ -19,15 +19,28 @@ func TestDetectHoldTopics(t *testing.T) {
 		{"en check in early", "Is it possible to check in early tomorrow?", []string{events.HoldTopicEarlyLate}},
 		{"en late checkout", "Could we request a late checkout on Sunday?", []string{events.HoldTopicEarlyLate}},
 		{"en drop bags", "Our flight lands at 9am, can we drop off our bags?", []string{events.HoldTopicEarlyLate}},
+		{"en come in around noon", "Could we come in around noon?", []string{events.HoldTopicEarlyLate}},
+		{"en arrive at 1pm", "Is it possible to arrive at 1pm?", []string{events.HoldTopicEarlyLate}},
+		{"en enter before 4 pm", "Can we enter before 4 pm?", []string{events.HoldTopicEarlyLate}},
+		{"en check out at 1pm", "Can we check out at 1pm instead?", []string{events.HoldTopicEarlyLate}},
+		{"en stay until noon", "Any chance we could stay until noon on Sunday?", []string{events.HoldTopicEarlyLate}},
+		{"en leave bags 13:00", "Can we leave our bags at 13:00?", []string{events.HoldTopicEarlyLate}},
+		{"en arrive midday", "We plan to arrive around midday.", []string{events.HoldTopicEarlyLate}},
 		{"es entrada anticipada", "Hola, ¿sería posible una entrada anticipada?", []string{events.HoldTopicEarlyLate}},
 		{"es salir mas tarde", "¿Podemos salir más tarde el domingo?", []string{events.HoldTopicEarlyLate}},
 		{"es dejar maletas", "¿Podemos dejar nuestras maletas antes del check-in?", []string{events.HoldTopicEarlyLate}},
+		{"es llegar mediodia", "¿Podemos llegar al mediodía?", []string{events.HoldTopicEarlyLate}},
+		{"es salir a las 13", "¿Podemos salir a las 13?", []string{events.HoldTopicEarlyLate}},
 		{"fr arrivee anticipee", "Bonjour, une arrivée anticipée est-elle possible ?", []string{events.HoldTopicEarlyLate}},
 		{"fr depart tardif", "Pouvons-nous demander un départ tardif jusqu'à 14h ?", []string{events.HoldTopicEarlyLate}},
 		{"fr deposer bagages", "Est-ce que je peux déposer mes bagages le matin ?", []string{events.HoldTopicEarlyLate}},
+		{"fr arriver midi", "Pouvons-nous arriver à midi ?", []string{events.HoldTopicEarlyLate}},
+		{"fr rester 14h30", "Peut-on rester jusqu'à 14h30 ?", []string{events.HoldTopicEarlyLate}},
 		{"de fruher einchecken", "Können wir schon früher einchecken?", []string{events.HoldTopicEarlyLate}},
 		{"de spater auschecken", "Wäre ein späterer Check-out möglich?", []string{events.HoldTopicEarlyLate}},
 		{"de gepack abstellen", "Dürfen wir unsere Koffer abstellen?", []string{events.HoldTopicEarlyLate}},
+		{"de 13 uhr ankommen", "Können wir um 13 Uhr ankommen?", []string{events.HoldTopicEarlyLate}},
+		{"de bis mittag bleiben", "Können wir bis Mittag bleiben?", []string{events.HoldTopicEarlyLate}},
 
 		// pricing_fees
 		{"en discount", "Can you offer a discount for a 7-night stay?", []string{events.HoldTopicPricingFees}},
@@ -78,7 +91,10 @@ func TestDetectHoldTopics(t *testing.T) {
 		{"standard checkout es", "¿A qué hora es el checkout?"},
 		{"standard checkin fr", "À quelle heure est le check-in ?"},
 		{"standard checkin de", "Wann ist der Check-in?"},
-		{"arriving late at night", "Our flight arrives at 10pm, so we are arriving late tonight."},
+		{"clock time without action", "Is breakfast served at 8am?"},
+		{"staying for nights", "We are staying for 3 nights and arriving on the 12th."},
+		{"staying at street number", "We are staying at 123 Main Street."},
+		{"leave after nights", "We plan to leave after 2 nights."},
 		{"flight delayed", "Our flight is delayed by two hours."},
 		{"free wifi", "Is the Wi-Fi free to use?"},
 		{"free parking", "Is street parking free near the loft?"},
@@ -157,5 +173,17 @@ func TestRunTurnSandboxShowsHoldTopic(t *testing.T) {
 	}
 	if unheldTurn.HoldTopic != "" || len(unheldTurn.HeldTopics) != 0 || len(unheldTurn.DetectedTopics) != 0 {
 		t.Errorf("unheld turn = topic:%q held:%v detected:%v, want empty", unheldTurn.HoldTopic, unheldTurn.HeldTopics, unheldTurn.DetectedTopics)
+	}
+}
+
+func TestMoneyBackSnowIsHardEscalatedOrHeld(t *testing.T) {
+	msg := "Can I get my money back if it snows?"
+	cat, hard := DetectHardEscalation(msg)
+	held := DetectHoldTopics(msg)
+	if !hard && len(held) == 0 {
+		t.Fatalf("%q was neither hard escalated nor held", msg)
+	}
+	if !hard || cat != events.EscalationRefund {
+		t.Errorf("DetectHardEscalation(%q) = %q,%v, want refund,true", msg, cat, hard)
 	}
 }

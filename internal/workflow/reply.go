@@ -156,6 +156,9 @@ func (s *PGReplyService) SendDraftReply(ctx context.Context, tenantID, conversat
 			WHERE tenant_id = $1 AND id = $2`, tenantID, draftID, trimmed, actorPtr(actorUserID), msgID); err != nil {
 			return fmt.Errorf("workflow: mark draft approved: %w", err)
 		}
+		if err := resolveHoldReviewItemsTx(ctx, tx, tenantID, conversationID); err != nil {
+			return err
+		}
 		payload, err := json.Marshal(msgSendPayload{
 			MessageID:      msgID,
 			ConversationID: conversationID,
@@ -211,6 +214,9 @@ func (s *PGReplyService) SendManualReply(ctx context.Context, tenantID, conversa
 			VALUES ($1, $2, $3, 'outbound', 'host', $4, $5, 'queued', $6)`,
 			msgID, tenantID, conversationID, trimmed, lang, "manual:"+msgID.String()); err != nil {
 			return fmt.Errorf("workflow: insert manual reply: %w", err)
+		}
+		if err := resolveHoldReviewItemsTx(ctx, tx, tenantID, conversationID); err != nil {
+			return err
 		}
 		payload, err := json.Marshal(msgSendPayload{
 			MessageID:      msgID,

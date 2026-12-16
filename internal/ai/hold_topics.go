@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/wari-sul/oryn-desk/internal/events"
@@ -123,16 +124,128 @@ var holdTopicPhrases = map[string][]string{
 	},
 }
 
+// earlyLateActionPhrases are arrive, come, enter, check in, check out, leave,
+// stay, and bag words paired with a clock time to catch phrasing like
+// "arrive at 1pm" or "come in around noon".
+var earlyLateActionPhrases = []string{
+	// English
+	"arriv*", "come", "coming", "enter", "entering", "entered",
+	"get in", "getting in", "let us in", "let me in",
+	"check in", "checkin", "checked in", "checking in",
+	"check out", "checkout", "checked out", "checking out",
+	"leave", "leaving", "depart", "departing", "departure",
+	"stay", "staying", "stayed",
+	"bag", "bags", "luggage", "suitcase*", "baggage",
+	// Spanish
+	"llegar", "llegamos", "llego", "llega", "llegada",
+	"venir", "venimos", "vengo", "viene",
+	"entrar", "entramos", "entro", "entra", "entrada",
+	"salir", "salimos", "salgo", "sale", "salida",
+	"quedar", "quedarnos", "quedarme", "quedamos", "queda",
+	"maleta*", "equipaje*",
+	// French
+	"arriver", "arrive", "arrivons", "arrivee",
+	"venir", "venons", "viens", "vient",
+	"entrer", "entrons", "entre", "entree",
+	"partir", "partons", "pars", "part", "depart",
+	"quitter", "quittons", "quitte",
+	"rester", "restons", "reste",
+	"bagage*", "valise*",
+	// German
+	"ankomm*", "anreis*", "komm*", "eincheck*", "reinkomm*", "betret*",
+	"auscheck*", "abreis*", "verlass*", "bleib*",
+	"gepack*", "koffer*",
+}
+
+var namedClockTimes = map[string]bool{
+	"noon": true, "midday": true, "midnight": true,
+	"mediodia": true, "medianoche": true,
+	"midi": true, "minuit": true,
+	"mittag": true, "mittags": true, "mitternacht": true,
+}
+
+var clockTimePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?:^|\W)(?:1[0-2]|0?[1-9])(?::[0-5]\d)?\s*(?:a\.?m\.?|p\.?m\.?)(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)(?:[01]?\d|2[0-3]):[0-5]\d(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)(?:[01]?\d|2[0-3])\s*h(?:\s*[0-5]\d)?(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)(?:[01]?\d|2[0-3])(?:[:.][0-5]\d)?\s*uhr(?:\s*[0-5]\d)?(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)(?:1[0-2]|0?[1-9])\s*o'?clock(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)a\s+las\s+(?:[01]?\d|2[0-3])(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)a\s+la\s+(?:1|una)(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)(?:um|gegen)\s+(?:[01]?\d|2[0-3])(?:\.[0-5]\d)?(?:\W|$)`),
+	regexp.MustCompile(`(?:^|\W)halb\s+(?:1[0-2]|[1-9])(?:\W|$)`),
+}
+
+// prepClockTimePattern catches bare prepositions + hour like "arrive at 1" or
+// "enter before 4", skipping duration/count units like "after 2 nights".
+var prepClockTimePattern = regexp.MustCompile(`(?:^|\W)(?:at|around|before|after|until|till|by|vers|avant|apres)\s+(?:[01]?\d|2[0-3])\b(?:\s+([a-z]+))?`)
+
+var nonClockUnitWords = map[string]bool{
+	"night": true, "nights": true, "day": true, "days": true,
+	"week": true, "weeks": true, "month": true, "months": true,
+	"hour": true, "hours": true, "minute": true, "minutes": true,
+	"guest": true, "guests": true, "person": true, "people": true,
+	"bag": true, "bags": true, "dog": true, "dogs": true,
+	"cat": true, "cats": true, "pet": true, "pets": true,
+	"st": true, "street": true, "ave": true, "avenue": true,
+	"rd": true, "road": true, "blvd": true, "ln": true, "lane": true,
+	"dr": true, "drive": true, "way": true,
+	"noche": true, "noches": true, "dia": true, "dias": true, "horas": true,
+	"nuit": true, "nuits": true, "jour": true, "jours": true, "heures": true,
+	"nacht": true, "nachte": true, "tag": true, "tage": true, "stunden": true,
+}
+
+func foldTextForClockMatch(text string) string {
+	var b strings.Builder
+	for _, r := range strings.ReplaceAll(strings.ToLower(text), "ß", "ss") {
+		b.WriteRune(foldAccent(r))
+	}
+	return b.String()
+}
+
+func hasClockTime(folded string, have []string) bool {
+	for _, tok := range have {
+		if namedClockTimes[tok] {
+			return true
+		}
+	}
+	for _, re := range clockTimePatterns {
+		if re.MatchString(folded) {
+			return true
+		}
+	}
+	for _, m := range prepClockTimePattern.FindAllStringSubmatch(folded, -1) {
+		if len(m) < 2 || !nonClockUnitWords[m[1]] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEarlyLateAction(have []string) bool {
+	for _, phrase := range earlyLateActionPhrases {
+		if matchesEscalationPhrase(have, phraseTokens(phrase)) {
+			return true
+		}
+	}
+	return false
+}
+
 // DetectHoldTopics returns every holdable topic detected in text, in the
 // canonical order of events.HoldTopics.
 func DetectHoldTopics(text string) []string {
-	folded := strings.ReplaceAll(strings.ToLower(text), "ß", "ss")
+	folded := foldTextForClockMatch(text)
 	have := strings.Fields(normalizeForMatch(folded))
 	if len(have) == 0 {
 		return nil
 	}
+	clockWithAction := hasClockTime(folded, have) && hasEarlyLateAction(have)
 	var matched []string
 	for _, topic := range events.HoldTopics {
+		if topic == events.HoldTopicEarlyLate && clockWithAction {
+			matched = append(matched, topic)
+			continue
+		}
 		for _, phrase := range holdTopicPhrases[topic] {
 			if matchesEscalationPhrase(have, phraseTokens(phrase)) {
 				matched = append(matched, topic)
