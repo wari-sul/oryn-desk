@@ -199,17 +199,21 @@ func (s *Server) guestFeed(w http.ResponseWriter, r *http.Request) {
 
 // validGuestPostOrigin rejects cross-site posts to the public endpoint.
 // Guests carry no session, so the Origin or Referer must match this host.
+// Some browsers send "null" (or no Origin at all) on same-origin form
+// posts; then the browser-asserted Sec-Fetch-Site decides, since pages
+// cannot spoof it and opaque origins always report cross-site.
 func validGuestPostOrigin(r *http.Request) bool {
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+	site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if site == "cross-site" {
 		return false
 	}
-	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && origin != "null" {
 		return sameHostURL(origin, r.Host)
 	}
 	if referer := strings.TrimSpace(r.Header.Get("Referer")); referer != "" {
 		return sameHostURL(referer, r.Host)
 	}
-	return false
+	return site == "same-origin"
 }
 
 func (s *Server) guestPost(w http.ResponseWriter, r *http.Request) {

@@ -590,7 +590,10 @@ func readImportDoc(w http.ResponseWriter, r *http.Request) (string, string, erro
 		}
 	}
 	if r.MultipartForm != nil {
-		if files := r.MultipartForm.File["md_file"]; len(files) > 0 && files[0] != nil {
+		// An untouched file input still submits an empty part; only a
+		// real upload wins over the pasted text.
+		if files := r.MultipartForm.File["md_file"]; len(files) > 0 && files[0] != nil &&
+			strings.TrimSpace(files[0].Filename) != "" && files[0].Size > 0 {
 			fh := files[0]
 			if fh.Size > int64(knowledge.MaxMarkdownBytes)+1024 {
 				return "", "", errImportTooLarge

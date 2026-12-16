@@ -911,6 +911,59 @@ func TestImportPreviewAndSave(t *testing.T) {
 			t.Fatalf("upload preview must flag suspect lines")
 		}
 	})
+	t.Run("multipart field token passes csrf without a header", func(t *testing.T) {
+		h := newPropsHarness(t)
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		if err := w.WriteField("csrf_token", "test-csrf-token"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteField("markdown", doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", base+"/knowledge/import/preview", &buf)
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.Header.Set("Origin", "http://example.com")
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "owner-session"})
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("multipart field token = %d, want 200 (CSRF must accept field tokens on uploads)", rec.Code)
+		}
+	})
+	t.Run("empty file part does not shadow pasted text", func(t *testing.T) {
+		h := newPropsHarness(t)
+		var buf bytes.Buffer
+		w := multipart.NewWriter(&buf)
+		if _, err := w.CreateFormFile("md_file", ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.WriteField("markdown", doc); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("POST", base+"/knowledge/import/preview", &buf)
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", w.FormDataContentType())
+		req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "owner-session"})
+		req.Header.Set("Origin", "http://example.com")
+		req.Header.Set("X-CSRF-Token", "test-csrf-token")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pasted-text preview = %d body=%s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Move these to Access") {
+			t.Fatalf("pasted text must win over the empty file part")
+		}
+	})
+
 	t.Run("empty document is a 400", func(t *testing.T) {
 		h := newPropsHarness(t)
 		rec := serveRequest(h, authedRequest(t, "POST", base+"/knowledge/import/preview", owner, url.Values{"markdown": {"   "}}))
@@ -1135,6 +1188,9 @@ func TestGuestChat(t *testing.T) {
 	t.Run("cross-site post is rejected", func(t *testing.T) {
 		for name, setup := range map[string]func(*http.Request){
 			"no origin": func(r *http.Request) {},
+			"null origin without metadata": func(r *http.Request) {
+				r.Header.Set("Origin", "null")
+			},
 			"cross-site": func(r *http.Request) {
 				r.Header.Set("Origin", "https://evil.example")
 			},
@@ -1168,6 +1224,20 @@ func TestGuestChat(t *testing.T) {
 		h.handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/t/"+validTestToken {
 			t.Fatalf("post = %d loc=%q, want 303 to the thread", rec.Code, rec.Header().Get("Location"))
+		}
+	})
+
+	t.Run("null origin with same-origin fetch metadata is accepted", func(t *testing.T) {
+		h := newPropsHarness(t)
+		req := httptest.NewRequest("POST", "/t/"+validTestToken+"/messages", strings.NewReader("body=quirky+browser"))
+		req.Host = "example.com"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "null")
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		h.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("null origin same-origin post = %d, want 303", rec.Code)
 		}
 	})
 
