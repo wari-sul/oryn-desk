@@ -681,10 +681,15 @@ func TestSeedIsIdempotent(t *testing.T) {
 	})
 }
 
-func TestSeedRejectsEmptyPasswordInProduction(t *testing.T) {
+func TestSeedRefusesInProduction(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
-	if err := store.Seed(context.Background(), nil, store.SeedOptions{}); err == nil {
-		t.Fatal("Seed in production with empty owner password succeeded, want error")
+	for _, opts := range []store.SeedOptions{
+		{},
+		{OwnerEmail: "owner@example.com", OwnerPassword: "not-a-demo-password"},
+	} {
+		if err := store.Seed(context.Background(), nil, opts); err == nil {
+			t.Fatalf("Seed in production with %+v succeeded, want error", opts)
+		}
 	}
 }
 

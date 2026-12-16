@@ -58,23 +58,26 @@ Key variables:
   `migrate` service's `DATABASE_URL` from `ORYN_DESK_OWNER_PASSWORD`. The
   owner is not a superuser and only runs migrations. Keep
   `MIGRATE_DATABASE_URL` in env files for direct binary runs.
-- `ORYN_DESK_IMAGE`: default `ghcr.io/wari-sul/oryn-desk:latest`. In
-  production pin a git SHA tag or digest so a redeploy is reproducible.
-- `APP_ENV`: `staging` in staging Compose; set `production` in production.
-  The seed command refuses to run without an explicit owner password when
-  `APP_ENV=production`.
-- `COOKIE_SECURE=true`: required behind HTTPS.
-- `MOCK_PMS_ENABLED`: leave `true` only for the demo staging install. Set
+- `ORYN_DESK_IMAGE`: required, with no default in `deploy/compose.yml`
+  (`${ORYN_DESK_IMAGE:?set ORYN_DESK_IMAGE}`). Use an immutable git SHA tag
+  or digest. Staging runs a pinned SHA tag (for example
+  `ghcr.io/wari-sul/oryn-desk:sha-f80cbde`).
+- `APP_ENV`: defaults to `staging` in Compose. Set `production` in production.
+  Startup then fails unless `LLM_API_KEY` is set, `COOKIE_SECURE=true`, and
+  `MOCK_PMS_ENABLED=false`. The seed command refuses to run in production.
+- `COOKIE_SECURE=true`: required behind HTTPS, and required in production.
+- `MOCK_PMS_ENABLED`: leave `true` only for the demo staging install. Must be
   `false` in production so `/webhooks/pms/mock` returns 404.
 - `MOCK_WEBHOOK_SECRET`: shared secret for signed mock webhooks on staging.
 - `PMS_CREDENTIAL_KEY`: encryption key for stored PMS credentials.
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`: OpenAI-compatible provider
   settings. The DeepSeek defaults are `https://api.deepseek.com` and
-  `deepseek-flash`. An empty `LLM_API_KEY` selects the deterministic fake
-  provider.
+  `deepseek-flash`. `LLM_API_KEY` is required in production; outside
+  production an empty key selects the deterministic fake provider.
 - `LLM_THINKING` (`enabled` or `disabled`, optional) and
   `LLM_REASONING_EFFORT` (`low`, `high`, or `max`, optional): DeepSeek
-  thinking-mode controls. DeepSeek defaults to thinking enabled at `high`
+  thinking-mode controls. Invalid values fail startup in every environment.
+  DeepSeek defaults to thinking enabled at `high`
   effort when both are unset. In thinking mode with tools, the provider
   passes `reasoning_content` back on subsequent tool rounds.
 
@@ -85,7 +88,8 @@ Key variables:
    it there when the file changes).
 2. Set every environment variable from the example file, with real secrets
    for Postgres, both database roles, the webhook secret, and the LLM key.
-   Set `ORYN_DESK_IMAGE` to the git SHA tag pushed by CI.
+   `ORYN_DESK_IMAGE` is required (Compose has no default): set it to the git
+   SHA tag pushed by CI.
 3. Attach the public domain (for example `oryn-desk.orpheusai.app`) to the
    `serve` component. Coolify adds the Traefik router for port 8080 and
    provisions TLS.
@@ -98,7 +102,9 @@ Key variables:
    Compose file, so run the `seed` subcommand through the `migrate` service
    on the Compose network. The `migrate` service already has the owner
    `DATABASE_URL`; `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` come from
-   its environment. Never seed production with a known demo password.
+   its environment. `store.Seed` refuses to run when `APP_ENV=production`,
+   regardless of the password, because the fixture contains known demo
+   credentials and property access codes.
 
    ```sh
    docker compose -f deploy/compose.yml run --rm migrate seed
