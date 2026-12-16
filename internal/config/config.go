@@ -10,6 +10,7 @@ import (
 
 // Config holds environment-based settings.
 type Config struct {
+	AppEnv               string
 	DatabaseURL          string
 	HTTPAddr             string
 	MetricsAddr          string
@@ -32,6 +33,7 @@ type Config struct {
 // Load reads config from the environment.
 func Load() (Config, error) {
 	c := Config{
+		AppEnv:               strings.ToLower(env("APP_ENV", "staging")),
 		DatabaseURL:          env("DATABASE_URL", ""),
 		HTTPAddr:             env("HTTP_ADDR", ":8080"),
 		MetricsAddr:          env("METRICS_ADDR", "127.0.0.1:9090"),
@@ -63,6 +65,27 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("config: SYNC_POLL_INTERVAL must be a positive duration")
 		}
 		c.SyncPollInterval = d
+	}
+	switch c.LLMThinking {
+	case "", "enabled", "disabled":
+	default:
+		return Config{}, fmt.Errorf("config: LLM_THINKING must be empty, enabled, or disabled, got %q", c.LLMThinking)
+	}
+	switch c.LLMReasoningEffort {
+	case "", "low", "high", "max":
+	default:
+		return Config{}, fmt.Errorf("config: LLM_REASONING_EFFORT must be empty, low, high, or max, got %q", c.LLMReasoningEffort)
+	}
+	if c.AppEnv == "production" {
+		if c.LLMAPIKey == "" {
+			return Config{}, fmt.Errorf("config: LLM_API_KEY is required when APP_ENV=production")
+		}
+		if !c.CookieSecure {
+			return Config{}, fmt.Errorf("config: COOKIE_SECURE must be true when APP_ENV=production")
+		}
+		if c.MockPMSEnabled {
+			return Config{}, fmt.Errorf("config: MOCK_PMS_ENABLED must be false when APP_ENV=production")
+		}
 	}
 	return c, nil
 }

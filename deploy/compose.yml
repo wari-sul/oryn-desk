@@ -88,7 +88,7 @@ services:
     # No host ports: Postgres is reachable only inside this network.
 
   migrate:
-    image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    image: ${ORYN_DESK_IMAGE:?set ORYN_DESK_IMAGE}
     pull_policy: always
     command: ["migrate"]
     environment:
@@ -103,7 +103,7 @@ services:
     logging: *logging
 
   serve:
-    image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    image: ${ORYN_DESK_IMAGE:?set ORYN_DESK_IMAGE}
     pull_policy: always
     command: ["serve"]
     environment:
@@ -120,7 +120,7 @@ services:
     # Traefik labels and TLS for the serve container on port 8080.
 
   worker:
-    image: ${ORYN_DESK_IMAGE:-ghcr.io/wari-sul/oryn-desk:latest}
+    image: ${ORYN_DESK_IMAGE:?set ORYN_DESK_IMAGE}
     pull_policy: always
     command: ["worker"]
     environment:

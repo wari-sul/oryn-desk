@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,9 +71,11 @@ func HashPassword(password string) (string, error) {
 // Seed loads the demo fixture on an owner connection (not the app pool).
 // The app role cannot create tenants or users, so callers must pass an
 // owner *pgx.Conn. Idempotent: fixed IDs plus ON CONFLICT DO NOTHING.
+// It refuses to run in production: the fixture contains known demo
+// credentials and access codes.
 func Seed(ctx context.Context, conn *pgx.Conn, opts SeedOptions) error {
-	if os.Getenv("APP_ENV") == "production" && opts.OwnerPassword == "" {
-		return fmt.Errorf("seed: owner password is required in production")
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production") {
+		return fmt.Errorf("seed: refusing to run when APP_ENV=production")
 	}
 	if opts.OwnerEmail == "" {
 		opts.OwnerEmail = "owner@demo.oryn.local"
