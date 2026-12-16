@@ -173,6 +173,15 @@ func TestGuardrailAllowsGroundedClaims(t *testing.T) {
 	if !res.Allowed {
 		t.Errorf("tool-grounded amount blocked: %v", res.Violations)
 	}
+	for _, reply := range []string{
+		"The Wi-Fi password isn't included in the listing; I'll check with the host.",
+		"Wi-Fi details can be shared closer to check-in.",
+		"The door code isn't set yet; the host will follow up.",
+	} {
+		if res := CheckGuardrail(reply, testContext(false), nil); !res.Allowed {
+			t.Errorf("safe non-disclosure reply %q blocked: %v", reply, res.Violations)
+		}
+	}
 }
 
 func TestGuardrailFallbackLanguages(t *testing.T) {

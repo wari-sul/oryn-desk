@@ -25,7 +25,16 @@ var (
 )
 
 var credentialStopwords = map[string]bool{
-	"is": true, "are": true, "will": true, "be": true, "available": true,
+	"is": true, "are": true, "was": true, "were": true,
+	"will": true, "would": true, "can": true, "could": true,
+	"should": true, "may": true, "might": true, "must": true,
+	"isn": true, "aren": true, "wasn": true, "weren": true,
+	"doesn": true, "don": true, "didn": true, "won": true,
+	"couldn": true, "shouldn": true, "wouldn": true,
+	"haven": true, "hasn": true, "hadn": true,
+	"be": true, "available": true, "included": true, "listed": true,
+	"known": true, "set": true, "stored": true, "located": true,
+	"needed": true, "required": true, "currently": true, "still": true,
 	"yet": true, "later": true, "not": true, "provided": true, "shared": true,
 	"instructions": true, "instruction": true, "details": true, "detail": true,
 	"information": true, "info": true, "on": true, "in": true, "at": true,
