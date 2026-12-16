@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/wari-sul/oryn-desk/internal/ai"
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/pms"
@@ -278,16 +279,24 @@ func webhookRoutingFromRaw(raw json.RawMessage) webhookRouting {
 func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, integrationID pgtype.UUID, ev pms.WebhookEvent, threadID string) (uuid.UUID, error) {
 	routing := webhookRoutingFromEvent(ev)
 	var propertyID, guestID, reservationID pgtype.UUID
+	channelName := channels.Normalize(ev.Provider)
+	if channelName == "" {
+		channelName = "mock"
+	}
 	if routing.ReservationExternalID != "" {
 		var rid, pid, gid uuid.UUID
+		var reservationSource string
 		err := tx.QueryRow(ctx, `
-			SELECT id, property_id, guest_id FROM reservations
-			WHERE tenant_id = $1 AND external_id = $2`, tenantID, routing.ReservationExternalID).Scan(&rid, &pid, &gid)
+			SELECT id, property_id, guest_id, source FROM reservations
+			WHERE tenant_id = $1 AND external_id = $2`, tenantID, routing.ReservationExternalID).Scan(&rid, &pid, &gid, &reservationSource)
 		switch {
 		case err == nil:
 			reservationID = pgUUID(rid)
 			propertyID = pgUUID(pid)
 			guestID = pgUUID(gid)
+			if source := channels.Normalize(reservationSource); source != "" {
+				channelName = source
+			}
 		case errors.Is(err, pgx.ErrNoRows):
 		default:
 			return uuid.Nil, fmt.Errorf("workflow: find routed reservation: %w", err)
@@ -326,17 +335,13 @@ func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx
 		}
 		propertyID = pid
 	}
-	channel := ev.Provider
-	if channel == "" {
-		channel = "mock"
-	}
 	var cid uuid.UUID
 	if threadID != "" {
 		err := tx.QueryRow(ctx, `
 			INSERT INTO conversations (tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, 'open')
 			ON CONFLICT (tenant_id, external_thread_id) DO NOTHING
-			RETURNING id`, tenantID, propertyID, guestID, reservationID, integrationID, threadID, channel).Scan(&cid)
+			RETURNING id`, tenantID, propertyID, guestID, reservationID, integrationID, threadID, channelName).Scan(&cid)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = tx.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND external_thread_id = $2`,
 				tenantID, threadID).Scan(&cid)
@@ -353,7 +358,7 @@ func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx
 	err := tx.QueryRow(ctx, `
 		INSERT INTO conversations (tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status)
 		VALUES ($1, $2, $3, $4, $5, NULL, $6, 'open')
-		RETURNING id`, tenantID, propertyID, guestID, reservationID, integrationID, channel).Scan(&cid)
+		RETURNING id`, tenantID, propertyID, guestID, reservationID, integrationID, channelName).Scan(&cid)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("workflow: create conversation: %w", err)
 	}
@@ -568,9 +573,9 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 	}
 
 	var propertyID, reservationID pgtype.UUID
-	var conversationStatus string
-	err := tx.QueryRow(ctx, `SELECT property_id, reservation_id, status FROM conversations WHERE tenant_id = $1 AND id = $2`,
-		job.TenantID, p.ConversationID).Scan(&propertyID, &reservationID, &conversationStatus)
+	var conversationStatus, conversationChannel string
+	err := tx.QueryRow(ctx, `SELECT property_id, reservation_id, status, channel FROM conversations WHERE tenant_id = $1 AND id = $2`,
+		job.TenantID, p.ConversationID).Scan(&propertyID, &reservationID, &conversationStatus, &conversationChannel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return queue.Permanent(fmt.Errorf("workflow: conversation %s not found", p.ConversationID))
 	}
@@ -626,6 +631,11 @@ func (s *PGMessagingService) handleGenerateDraftJob(ctx context.Context, tx pgx.
 		if err != nil {
 			return fmt.Errorf("workflow: assemble context: %w", err)
 		}
+	}
+	if c, ok := channels.Canonical(conversationChannel); ok {
+		propCtx.Channel = c
+	} else if propCtx.Channel == "" {
+		propCtx.Channel = channels.Normalize(conversationChannel)
 	}
 	if propCtx.Archived {
 		return nil
@@ -1076,16 +1086,17 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 	}
 
 	var body, language, status, channel string
+	var inAppOnly bool
 	var idempotencyKey, externalThreadID, provider pgtype.Text
 	var integrationID pgtype.UUID
 	err := tx.QueryRow(ctx, `
 		SELECT m.body, m.language, m.status, m.idempotency_key,
-		       c.external_thread_id, c.integration_id, c.channel, i.provider
+		       c.external_thread_id, c.integration_id, c.channel, c.in_app_only, i.provider
 		FROM messages m
 		JOIN conversations c ON c.tenant_id = m.tenant_id AND c.id = m.conversation_id
 		LEFT JOIN integrations i ON i.tenant_id = c.tenant_id AND i.id = c.integration_id
 		WHERE m.tenant_id = $1 AND m.id = $2`, job.TenantID, p.MessageID).
-		Scan(&body, &language, &status, &idempotencyKey, &externalThreadID, &integrationID, &channel, &provider)
+		Scan(&body, &language, &status, &idempotencyKey, &externalThreadID, &integrationID, &channel, &inAppOnly, &provider)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return queue.Permanent(fmt.Errorf("workflow: message %s not found", p.MessageID))
 	}
@@ -1095,13 +1106,13 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 	if status == events.MessageSent {
 		return nil
 	}
-	if channel == "testchat" {
-		// Test-chat threads have no external provider: marking the message
-		// sent in-app is the delivery.
+	if inAppOnly {
+		// Explicitly local conversations never call an external provider:
+		// marking the message sent in-app is the delivery.
 		if _, err := tx.Exec(ctx, `
 			UPDATE messages SET status = 'sent', sent_at = now()
 			WHERE tenant_id = $1 AND id = $2`, job.TenantID, p.MessageID); err != nil {
-			return fmt.Errorf("workflow: mark test message sent: %w", err)
+			return fmt.Errorf("workflow: mark in-app message sent: %w", err)
 		}
 		draftID := p.DraftID
 		if draftID == uuid.Nil {

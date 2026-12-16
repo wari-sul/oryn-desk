@@ -136,6 +136,7 @@ type Conversation struct {
 	IntegrationID    *uuid.UUID `json:"integration_id,omitempty"`
 	ExternalThreadID *string    `json:"external_thread_id,omitempty"`
 	Channel          string     `json:"channel"`
+	InAppOnly        bool       `json:"in_app_only"`
 	Status           string     `json:"status"`
 	LastMessageAt    *time.Time `json:"last_message_at,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`

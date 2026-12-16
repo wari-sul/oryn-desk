@@ -4,18 +4,19 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/queue"
 	"github.com/wari-sul/oryn-desk/internal/store"
@@ -32,7 +33,8 @@ const (
 	MaxTestGuestMessagesPerHour = 30
 	defaultTestLinkExpiry       = 7 * 24 * time.Hour
 	maxTestLinkExpiry           = 90 * 24 * time.Hour
-	testChatChannel             = "testchat"
+	testAccessCodeLength        = 12
+	crockfordAlphabet           = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 )
 
 type CreateTestBookingInput struct {
@@ -41,14 +43,15 @@ type CreateTestBookingInput struct {
 	GuestPhone string
 	GuestEmail string
 	Language   string // empty defaults to en
+	Channel    string // airbnb | booking | vrbo | marriott | expedia | direct
 	CheckIn    time.Time
 	CheckOut   time.Time
 	Status     string    // inquiry | confirmed
 	ExpiresAt  time.Time // zero defaults to 7 days from now
 }
 
-// CreatedTestBooking is returned once; Token is the plaintext secret and only
-// its SHA-256 hash is stored.
+// CreatedTestBooking is returned once; Token is the plaintext guest access
+// code formatted XXXX-XXXX-XXXX and only its SHA-256 hash is stored.
 type CreatedTestBooking struct {
 	LinkID         uuid.UUID
 	ConversationID uuid.UUID
@@ -76,6 +79,8 @@ type TestThread struct {
 	ReservationStatus string
 	CheckIn           *time.Time
 	CheckOut          *time.Time
+	Timezone          string
+	Channel           string
 	Messages          []TestThreadMessage
 }
 
@@ -129,12 +134,42 @@ func hashTestToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func newTestToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("workflow: generate test token: %w", err)
+func newTestAccessCode() (string, error) {
+	raw := make([]byte, testAccessCodeLength)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("workflow: generate test access code: %w", err)
 	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
+	var b strings.Builder
+	b.Grow(testAccessCodeLength + 2)
+	for i, v := range raw {
+		if i == 4 || i == 8 {
+			b.WriteByte('-')
+		}
+		// 256 is a multiple of 32, so the low five bits are uniform.
+		b.WriteByte(crockfordAlphabet[int(v)&0x1f])
+	}
+	return b.String(), nil
+}
+
+func normalizeTestAccessCode(code string) (string, bool) {
+	var b strings.Builder
+	b.Grow(testAccessCodeLength)
+	for _, r := range strings.ToUpper(strings.TrimSpace(code)) {
+		if r == '-' || unicode.IsSpace(r) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	normalized := b.String()
+	if len(normalized) != testAccessCodeLength {
+		return "", false
+	}
+	for i := 0; i < len(normalized); i++ {
+		if strings.IndexByte(crockfordAlphabet, normalized[i]) < 0 {
+			return "", false
+		}
+	}
+	return normalized[:4] + "-" + normalized[4:8] + "-" + normalized[8:], true
 }
 
 type testLinkRef struct {
@@ -162,16 +197,16 @@ func testLinkPropertyArchivedTx(ctx context.Context, tx pgx.Tx, tenantID, proper
 	return archivedAt != nil, nil
 }
 
-// lookupTestLink resolves a plaintext token through the security definer.
-// Unknown, expired, and revoked tokens all return ErrTestLinkNotFound.
-func (s *PGTestChatService) lookupTestLink(ctx context.Context, token string) (testLinkRef, error) {
-	token = strings.TrimSpace(token)
-	if token == "" || s == nil || s.pool == nil {
+// lookupTestLink resolves a plaintext guest access code through the security
+// definer. Unknown, expired, and revoked codes all return ErrTestLinkNotFound.
+func (s *PGTestChatService) lookupTestLink(ctx context.Context, code string) (testLinkRef, error) {
+	normalized, ok := normalizeTestAccessCode(code)
+	if !ok || s == nil || s.pool == nil {
 		return testLinkRef{}, ErrTestLinkNotFound
 	}
 	var ref testLinkRef
 	err := s.pool.QueryRow(ctx, `SELECT link_id, tenant_id, property_id, guest_id, reservation_id, conversation_id, expires_at
-		FROM desk_testchat_lookup($1)`, hashTestToken(token)).
+		FROM desk_testchat_lookup($1)`, hashTestToken(normalized)).
 		Scan(&ref.linkID, &ref.tenantID, &ref.propertyID, &ref.guestID, &ref.reservationID, &ref.conversationID, &ref.expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return testLinkRef{}, ErrTestLinkNotFound
@@ -194,6 +229,10 @@ func (s *PGTestChatService) CreateTestBooking(ctx context.Context, tenantID, act
 	if status != events.ReservationInquiry && status != events.ReservationConfirmed {
 		return CreatedTestBooking{}, fmt.Errorf("%w: status must be inquiry or confirmed", ErrValidation)
 	}
+	channelName, ok := channels.Canonical(in.Channel)
+	if !ok {
+		return CreatedTestBooking{}, fmt.Errorf("%w: channel must be one of airbnb, booking, vrbo, marriott, expedia, direct", ErrValidation)
+	}
 	if in.CheckIn.IsZero() || in.CheckOut.IsZero() || !in.CheckOut.After(in.CheckIn) {
 		return CreatedTestBooking{}, fmt.Errorf("%w: check-out must be after check-in", ErrValidation)
 	}
@@ -212,7 +251,7 @@ func (s *PGTestChatService) CreateTestBooking(ctx context.Context, tenantID, act
 	if language == "" {
 		language = "en"
 	}
-	token, err := newTestToken()
+	token, err := newTestAccessCode()
 	if err != nil {
 		return CreatedTestBooking{}, err
 	}
@@ -244,15 +283,15 @@ func (s *PGTestChatService) CreateTestBooking(ctx context.Context, tenantID, act
 		reservationID := uuid.New()
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO reservations (id, tenant_id, property_id, guest_id, status, check_in, check_out, source)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'testchat')`,
-			reservationID, tenantID, in.PropertyID, guestID, status, in.CheckIn, in.CheckOut); err != nil {
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			reservationID, tenantID, in.PropertyID, guestID, status, in.CheckIn, in.CheckOut, channelName); err != nil {
 			return fmt.Errorf("workflow: create test reservation: %w", err)
 		}
 		conversationID := uuid.New()
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO conversations (id, tenant_id, property_id, guest_id, reservation_id, external_thread_id, channel, status)
-			VALUES ($1, $2, $3, $4, $5, $6, 'testchat', 'open')`,
-			conversationID, tenantID, in.PropertyID, guestID, reservationID, "testchat:"+linkID.String()); err != nil {
+			INSERT INTO conversations (id, tenant_id, property_id, guest_id, reservation_id, external_thread_id, channel, in_app_only, status)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, true, 'open')`,
+			conversationID, tenantID, in.PropertyID, guestID, reservationID, "testchat:"+linkID.String(), channelName); err != nil {
 			return fmt.Errorf("workflow: create test conversation: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `
@@ -389,12 +428,14 @@ func (s *PGTestChatService) ListTestThread(ctx context.Context, token string) (T
 			return ErrTestLinkNotFound
 		}
 		err = tx.QueryRow(ctx, `
-			SELECT c.id, COALESCE(p.name, ''), COALESCE(r.status, ''), r.check_in, r.check_out
+			SELECT c.id, COALESCE(p.name, ''), COALESCE(r.status, ''), r.check_in, r.check_out,
+			       COALESCE(p.timezone, 'UTC'), c.channel
 			FROM conversations c
 			LEFT JOIN properties p ON p.tenant_id = c.tenant_id AND p.id = c.property_id
 			LEFT JOIN reservations r ON r.tenant_id = c.tenant_id AND r.id = c.reservation_id
 			WHERE c.tenant_id = $1 AND c.id = $2`, ref.tenantID, ref.conversationID).
-			Scan(&thread.ConversationID, &thread.PropertyName, &thread.ReservationStatus, &thread.CheckIn, &thread.CheckOut)
+			Scan(&thread.ConversationID, &thread.PropertyName, &thread.ReservationStatus, &thread.CheckIn, &thread.CheckOut,
+				&thread.Timezone, &thread.Channel)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTestLinkNotFound
 		}

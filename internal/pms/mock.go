@@ -130,7 +130,7 @@ func mockGuests() []PMSGuest {
 }
 
 func mockReservations(now time.Time) []PMSReservation {
-	res := func(id, prop, guest, status, total string, inDays, outDays, guests int) PMSReservation {
+	res := func(id, prop, guest, status, total, source string, inDays, outDays, guests int) PMSReservation {
 		checkIn := now.Add(time.Duration(inDays) * 24 * time.Hour)
 		checkOut := now.Add(time.Duration(outDays) * 24 * time.Hour)
 		return PMSReservation{
@@ -140,7 +140,7 @@ func mockReservations(now time.Time) []PMSReservation {
 			Status:             status,
 			CheckIn:            checkIn,
 			CheckOut:           checkOut,
-			Source:             "mock",
+			Source:             source,
 			TotalAmount:        total,
 			Currency:           "USD",
 			GuestCount:         guests,
@@ -151,7 +151,7 @@ func mockReservations(now time.Time) []PMSReservation {
 				"status":       status,
 				"check_in":     checkIn.Format(time.RFC3339),
 				"check_out":    checkOut.Format(time.RFC3339),
-				"source":       "mock",
+				"source":       source,
 				"total_amount": total,
 				"currency":     "USD",
 				"guest_count":  guests,
@@ -160,9 +160,9 @@ func mockReservations(now time.Time) []PMSReservation {
 		}
 	}
 	return []PMSReservation{
-		res("res-1", "prop-1", "guest-1", "confirmed", "450.00", 1, 3, 2),
-		res("res-2", "prop-2", "guest-2", "confirmed", "1200.00", 7, 10, 2),
-		res("res-3", "prop-1", "guest-2", "inquiry", "675.00", 14, 17, 2),
+		res("res-1", "prop-1", "guest-1", "confirmed", "450.00", "airbnb", 1, 3, 2),
+		res("res-2", "prop-2", "guest-2", "confirmed", "1200.00", "booking", 7, 10, 2),
+		res("res-3", "prop-1", "guest-2", "inquiry", "675.00", "direct", 14, 17, 2),
 	}
 }
 
