@@ -362,6 +362,30 @@ func TestMockSendMessageCaptureAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestMockAdapterExternalIDsRestartSafe(t *testing.T) {
+	ctx := context.Background()
+	first := NewMockAdapter()
+	second := NewMockAdapter()
+	a, err := first.SendMessage(ctx, SendMessageRequest{ExternalThreadID: "thread-1", Body: "one", IdempotencyKey: "k1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := second.SendMessage(ctx, SendMessageRequest{ExternalThreadID: "thread-1", Body: "two", IdempotencyKey: "k1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ExternalID == "" || b.ExternalID == "" || a.ExternalID == b.ExternalID {
+		t.Fatalf("external ids after restart = %q, %q, want distinct non-empty", a.ExternalID, b.ExternalID)
+	}
+	if a.ExternalID == "mock-msg-1" || b.ExternalID == "mock-msg-1" {
+		t.Fatalf("external id reused counter value: %q, %q", a.ExternalID, b.ExternalID)
+	}
+	dup, err := first.SendMessage(ctx, SendMessageRequest{ExternalThreadID: "thread-1", Body: "one", IdempotencyKey: "k1"})
+	if err != nil || dup != a {
+		t.Fatalf("idempotent replay = %+v err %v, want %+v", dup, err, a)
+	}
+}
+
 func TestMockSendMessageConcurrency(t *testing.T) {
 	adapter := NewMockAdapter()
 	adapter.SetSendHook(func(context.Context, SendMessageRequest) error {
@@ -638,12 +662,25 @@ func TestMockWebhookParseAndBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parsedMinimal.Provider != "mock" || parsedMinimal.Type != "message.created" || parsedMinimal.Author != "guest" || parsedMinimal.Language != "en" {
+	if parsedMinimal.Provider != "mock" || parsedMinimal.Type != "message.created" || parsedMinimal.Author != "guest" || parsedMinimal.Language != "" {
 		t.Fatalf("minimal defaults = %+v", parsedMinimal)
+	}
+	if parsedMinimal.Language != "" {
+		t.Fatalf("missing language must stay empty, got %q", parsedMinimal.Language)
 	}
 	parsedPkg, err := ParseWebhook(ctx, minimal)
 	if err != nil || !reflect.DeepEqual(parsedPkg, parsedMinimal) {
 		t.Fatalf("package ParseWebhook = %+v err %v", parsedPkg, err)
+	}
+	builtEmptyLang, err := BuildWebhookPayload(WebhookEvent{
+		ExternalAccountID: "mock-account", ExternalThreadID: "thread-3", ExternalMessageID: "msg-102", Body: "Hola",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsedEmptyLang, err := adapter.ParseWebhook(ctx, builtEmptyLang)
+	if err != nil || parsedEmptyLang.Language != "" {
+		t.Fatalf("built empty language parsed = %+v err %v", parsedEmptyLang, err)
 	}
 	camel := []byte(`{"externalAccountId":"mock-account","externalThreadId":"thread-1","externalMessageId":"msg-101","body":"hi","language":"es","author":"host"}`)
 	parsedCamel, err := adapter.ParseWebhook(ctx, camel)

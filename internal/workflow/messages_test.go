@@ -741,11 +741,11 @@ func TestSimulateThenGenerateDraft(t *testing.T) {
 		if calls[0].GuestMessage != "What time is check-in?" || calls[0].TriggerMessageID != msgID {
 			t.Errorf("turn request = %+v", calls[0])
 		}
-		if len(calls[0].History) != 3 {
-			t.Fatalf("history len = %d, want 3 (%+v)", len(calls[0].History), calls[0].History)
+		if len(calls[0].History) != 2 {
+			t.Fatalf("history len = %d, want 2 without trigger (%+v)", len(calls[0].History), calls[0].History)
 		}
-		if calls[0].History[1].Role != "assistant" || calls[0].History[2].Role != "user" ||
-			calls[0].History[2].Content != "What time is check-in?" {
+		if calls[0].History[0].Role != "user" || calls[0].History[1].Role != "assistant" ||
+			calls[0].History[1].Content != "Earlier answer" {
 			t.Errorf("history = %+v", calls[0].History)
 		}
 		know.mu.Lock()
@@ -977,11 +977,11 @@ func TestSendJobPermanentDeadLetters(t *testing.T) {
 		if got := len(adapter.calls()); got != 1 {
 			t.Errorf("adapter calls = %d, want 1", got)
 		}
-		if out := fetchOutbound(t, e, msgTenantA); out.status != "queued" {
-			t.Errorf("outbound = %q, want queued (not sent)", out.status)
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "failed" {
+			t.Errorf("outbound = %q, want failed", out.status)
 		}
 		if d := fetchDraft(t, e, msgTenantA); d.status != "approved" {
-			t.Errorf("draft = %q, want approved (not sent)", d.status)
+			t.Errorf("draft = %q, want approved (schema has no failed draft state)", d.status)
 		}
 	})
 }
@@ -1115,6 +1115,236 @@ func TestHandleSyncIntegrationJob(t *testing.T) {
 		}
 		if queue.IsPermanent(err) {
 			t.Error("transient sync error marked permanent")
+		}
+	})
+}
+
+func TestSendJobTransientPort443Retries(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		adapter := &fakeAdapter{}
+		svc, _, _ := autopilotSetup(t, e, &fakeAI{result: safeTurn("Check-in is at 15:00.")}, adapter)
+		jobID, _ := fetchJob(t, e, msgTenantA, events.JobSendMessage)
+
+		adapter.setSendErr(errors.New("pms send: dial tcp api.example.com:443: connection refused"))
+		c := newConsumer(t, e)
+		if _, err := c.RunOnce(e.ctx, events.JobSendMessage, svc.HandleSendMessageJob); err != nil {
+			t.Fatal(err)
+		}
+		status, attempts := jobState(t, e, msgTenantA, jobID)
+		if status != "queued" || attempts != 1 {
+			t.Fatalf("after :443 transient error status=%q attempts=%d, want queued/1", status, attempts)
+		}
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "queued" {
+			t.Errorf("outbound = %q, want queued", out.status)
+		}
+
+		adapter.setSendErr(nil)
+		runSendUntil(t, e, c, svc.HandleSendMessageJob, msgTenantA, jobID, "done")
+		if out := fetchOutbound(t, e, msgTenantA); out.status != "sent" {
+			t.Errorf("outbound after retry = %q, want sent", out.status)
+		}
+	})
+}
+
+func TestConcurrentWebhooksSameNewThread(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
+		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, &fakeAI{result: safeTurn("hi")})
+		const n = 8
+		errs := make(chan error, n)
+		results := make(chan workflow.IngestResult, n)
+		var wg sync.WaitGroup
+		for i := range n {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				payload := webhookPayload(s.account, "thread-concurrent", fmt.Sprintf("msg-concurrent-%d", i), "Hello")
+				res, err := svc.HandleWebhook(e.ctx, "mock", "good", payload)
+				if err != nil {
+					errs <- err
+					return
+				}
+				results <- res
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		close(results)
+		for err := range errs {
+			t.Fatalf("concurrent webhook failed: %v", err)
+		}
+		convIDs := map[uuid.UUID]bool{}
+		for res := range results {
+			if res.Duplicate {
+				t.Error("concurrent distinct messages marked duplicate")
+			}
+			convIDs[res.ConversationID] = true
+		}
+		if len(convIDs) != 1 {
+			t.Fatalf("conversation ids = %d, want 1", len(convIDs))
+		}
+		if got := countRows(t, e, msgTenantA, `SELECT count(*) FROM conversations WHERE external_thread_id = 'thread-concurrent'`); got != 1 {
+			t.Errorf("conversations = %d, want 1", got)
+		}
+		if got := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages`); got != n {
+			t.Errorf("messages = %d, want %d", got, n)
+		}
+		if got := countRows(t, e, msgTenantA, `SELECT count(*) FROM jobs WHERE kind = $1`, events.JobGenerateDraft); got != n {
+			t.Errorf("draft jobs = %d, want %d", got, n)
+		}
+	})
+}
+
+func TestWebhookRoutesOptionalIDsAndFallsBackToGuestLanguage(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true})
+		prop2 := uuid.New()
+		guestES := uuid.New()
+		resES := uuid.New()
+		err := pgx.BeginFunc(e.ctx, e.ownerPool, func(tx pgx.Tx) error {
+			if err := store.ScopeTenant(e.ctx, tx, msgTenantA); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(e.ctx, `INSERT INTO properties (id, tenant_id, integration_id, external_id, name)
+				VALUES ($1, $2, $3, 'prop-routed', 'Marina Penthouse')`, prop2, msgTenantA, s.integration); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(e.ctx, `INSERT INTO guests (id, tenant_id, external_id, name, language)
+				VALUES ($1, $2, 'guest-es', 'Mateo Silva', 'es')`, guestES, msgTenantA); err != nil {
+				return err
+			}
+			_, err := tx.Exec(e.ctx, `INSERT INTO reservations (id, tenant_id, property_id, guest_id, external_id, status, check_in, check_out)
+				VALUES ($1, $2, $3, $4, 'res-routed', 'confirmed', now() + interval '2 days', now() + interval '4 days')`,
+				resES, msgTenantA, prop2, guestES)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := &fakeAI{result: safeTurn("Hola")}
+		svc := workflow.NewMessagingService(e.pool, fakeRegistry{adapters: map[string]pms.PMSAdapter{"mock": &fakeAdapter{}}},
+			knowledge.NewService(e.pool), &fakeSync{}, engine, "mock-secret")
+		payload, _ := json.Marshal(map[string]any{
+			"type": "message.created", "provider": "mock",
+			"external_account_id": s.account, "external_thread_id": "thread-routed",
+			"external_message_id": "msg-routed", "body": "Hola, a que hora es el check-in?",
+			"author": "guest", "property_external_id": "prop-routed",
+			"reservation_external_id": "res-routed", "guest_external_id": "guest-es",
+		})
+		res, err := svc.HandleWebhook(e.ctx, "mock", "good", payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var propID, guestID, resID pgtype.UUID
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			return tx.QueryRow(e.ctx, `SELECT property_id, guest_id, reservation_id FROM conversations WHERE id = $1`, res.ConversationID).
+				Scan(&propID, &guestID, &resID)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !propID.Valid || uuid.UUID(propID.Bytes) != prop2 ||
+			!guestID.Valid || uuid.UUID(guestID.Bytes) != guestES ||
+			!resID.Valid || uuid.UUID(resID.Bytes) != resES {
+			t.Fatalf("routed conversation links = %v/%v/%v, want prop2/guestES/resES", propID, guestID, resID)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM messages WHERE id = $1 AND language = ''`, res.MessageID); n != 1 {
+			t.Errorf("inbound message without language should keep empty language, got %d", n)
+		}
+		_, draftPayload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+		runGenerate(t, e, svc, msgTenantA, draftPayload)
+		d := fetchDraft(t, e, msgTenantA)
+		if d.language != "es" {
+			t.Fatalf("draft language = %q, want es from guest/reservation fallback", d.language)
+		}
+		calls := engine.recorded()
+		if len(calls) != 1 || calls[0].GuestLanguage != "es" {
+			t.Fatalf("ai turn language = %+v, want es", calls)
+		}
+	})
+}
+
+func TestGenerateDraftHistoryExcludesTrigger(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true, withConversation: true})
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(e.ctx, `INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status)
+				VALUES ($1, $2, 'hist-1', 'inbound', 'guest', 'Earlier question', 'en', 'received')`, msgTenantA, s.conversation); err != nil {
+				return err
+			}
+			_, err := tx.Exec(e.ctx, `INSERT INTO messages (tenant_id, conversation_id, external_id, direction, author, body, language, status)
+				VALUES ($1, $2, 'hist-2', 'outbound', 'host', 'Earlier answer', 'en', 'sent')`, msgTenantA, s.conversation)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine := &fakeAI{result: safeTurn("New reply")}
+		svc := newSvc(e.pool, &fakeAdapter{}, &fakeKnowledge{}, &fakeSync{}, engine)
+		trigger := "Trigger message must appear once"
+		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, trigger, "en"); err != nil {
+			t.Fatal(err)
+		}
+		_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+		runGenerate(t, e, svc, msgTenantA, payload)
+		calls := engine.recorded()
+		if len(calls) != 1 {
+			t.Fatalf("ai calls = %d, want 1", len(calls))
+		}
+		if len(calls[0].History) != 2 {
+			t.Fatalf("history = %+v, want only the two earlier messages", calls[0].History)
+		}
+		for _, msg := range calls[0].History {
+			if strings.Contains(msg.Content, trigger) {
+				t.Fatalf("trigger message leaked into history: %+v", calls[0].History)
+			}
+		}
+	})
+}
+
+func TestGenerateDraftRetryAfterRollbackDoesNotDuplicateSideEffects(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		s := seedGraph(t, e, msgTenantA, "a", seedOpts{withIntegration: true, withConversation: true})
+		engine := ai.NewEngine(e.pool, ai.NewFakeProvider(), "fake")
+		svc := workflow.NewMessagingService(e.pool,
+			fakeRegistry{adapters: map[string]pms.PMSAdapter{"mock": &fakeAdapter{}}},
+			&fakeKnowledge{}, &fakeSync{}, engine, "mock-secret")
+		if _, err := svc.SimulateGuestMessage(e.ctx, msgTenantA, s.conversation, "I want a refund, money back please.", "en"); err != nil {
+			t.Fatal(err)
+		}
+		_, payload := fetchJob(t, e, msgTenantA, events.JobGenerateDraft)
+		job := queue.Job{TenantID: msgTenantA, Kind: events.JobGenerateDraft, Payload: payload}
+		errRollback := errors.New("simulate outer rollback")
+		err := store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			if err := svc.HandleGenerateDraftJob(e.ctx, tx, job); err != nil {
+				return err
+			}
+			return errRollback
+		})
+		if !errors.Is(err, errRollback) {
+			t.Fatalf("first run err = %v, want rollback sentinel", err)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM drafts`); n != 0 {
+			t.Fatalf("drafts after rollback = %d, want 0", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM ai_turns`); n != 1 {
+			t.Fatalf("ai_turns after rollback = %d, want 1", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind IN ('escalated', 'escalation', 'escalate')`); n != 1 {
+			t.Fatalf("escalation action items after rollback = %d, want 1", n)
+		}
+		runGenerate(t, e, svc, msgTenantA, payload)
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM drafts`); n != 1 {
+			t.Errorf("drafts after retry = %d, want 1", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM ai_turns`); n != 1 {
+			t.Errorf("ai_turns after retry = %d, want 1", n)
+		}
+		if n := countRows(t, e, msgTenantA, `SELECT count(*) FROM action_items WHERE kind IN ('escalated', 'escalation', 'escalate')`); n != 1 {
+			t.Errorf("escalation action items after retry = %d, want 1", n)
+		}
+		if got := conversationStatus(t, e, msgTenantA, s.conversation); got != "escalated" {
+			t.Errorf("conversation status = %q, want escalated", got)
 		}
 	})
 }

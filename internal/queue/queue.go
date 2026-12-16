@@ -204,7 +204,7 @@ func (s *strayCount) wait(ctx context.Context) error {
 	}
 }
 
-// Wait blocks until in-flight handlers have recorded their outcome.
+// Wait blocks until in-flight handlers have committed or rolled back their outcome.
 func (c *Consumer) Wait(ctx context.Context) error { return c.inflight.wait(ctx) }
 
 // Abandoned is always 0 in this compact consumer (handlers are not abandoned).
@@ -339,48 +339,57 @@ func (c *Consumer) run(ctx context.Context, j Job, h Handler) (error, error) {
 	if err != nil {
 		return nil, err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			tx.Rollback(rctx)
-		}
-	}()
+	rollback := func() {
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rctx)
+	}
 	if err := store.WithTenantLockTimeout(ctx, tx, j.TenantID, lockTimeout); err != nil {
+		rollback()
 		return nil, err
 	}
 	var payload json.RawMessage
 	err = tx.QueryRow(ctx, `SELECT payload FROM jobs WHERE tenant_id=$1 AND id=$2 AND claim_token=$3 AND status='running' FOR UPDATE`,
 		j.TenantID, j.ID, j.token).Scan(&payload)
 	if errors.Is(err, pgx.ErrNoRows) {
+		rollback()
 		return nil, ErrLeaseLost
 	}
 	if err != nil {
+		rollback()
 		return nil, err
 	}
 	j.Payload = payload
 	if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout TO DEFAULT"); err != nil {
+		rollback()
 		return nil, err
 	}
 	sp, err := tx.Begin(ctx)
 	if err != nil {
+		rollback()
 		return nil, err
 	}
 	var herr error
+	accounting := false
 	if ctx.Err() != nil {
 		herr = fmt.Errorf("shutdown before the handler ran: %w", ctx.Err())
 	} else {
 		hctx, cancel := context.WithTimeout(ctx, c.cfg.Timeout)
 		c.inflight.add()
+		accounting = true
 		herr = callHandler(hctx, sp, j, h)
-		c.inflight.done()
 		cancel()
 	}
 	if err := c.finish(ctx, tx, sp, j, herr); err != nil {
+		rollback()
+		if accounting {
+			c.inflight.done()
+		}
 		return herr, err
 	}
-	committed = true
+	if accounting {
+		c.inflight.done()
+	}
 	return herr, nil
 }
 

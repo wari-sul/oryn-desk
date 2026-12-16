@@ -164,24 +164,21 @@ func (s *PGMessagingService) ingestInboundTx(ctx context.Context, tx pgx.Tx, ten
 			return IngestResult{}, fmt.Errorf("workflow: find conversation: %w", err)
 		}
 		if errors.Is(err, pgx.ErrNoRows) {
-			cid, err := s.createConversationTx(ctx, tx, tenantID, integrationID, ev.Provider, threadID)
+			cid, err := s.createConversationTx(ctx, tx, tenantID, integrationID, ev, threadID)
 			if err != nil {
 				return IngestResult{}, err
 			}
 			conversationID = cid
 		}
 	} else {
-		cid, err := s.createConversationTx(ctx, tx, tenantID, integrationID, ev.Provider, "")
+		cid, err := s.createConversationTx(ctx, tx, tenantID, integrationID, ev, "")
 		if err != nil {
 			return IngestResult{}, err
 		}
 		conversationID = cid
 	}
 
-	language := ev.Language
-	if language == "" {
-		language = "en"
-	}
+	language := strings.TrimSpace(ev.Language)
 	author := normalizeAuthor(ev.Author)
 	var msgID uuid.UUID
 	err := tx.QueryRow(ctx, `
@@ -221,35 +218,142 @@ func (s *PGMessagingService) ingestInboundTx(ctx context.Context, tx pgx.Tx, ten
 	return IngestResult{MessageID: msgID, ConversationID: conversationID, Duplicate: false}, nil
 }
 
-func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, integrationID pgtype.UUID, provider, threadID string) (uuid.UUID, error) {
-	var propertyID pgtype.UUID
-	if integrationID.Valid {
+type webhookRouting struct {
+	PropertyExternalID    string
+	ReservationExternalID string
+	GuestExternalID       string
+}
+
+func webhookRoutingFromRaw(raw json.RawMessage) webhookRouting {
+	if len(raw) == 0 {
+		return webhookRouting{}
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return webhookRouting{}
+	}
+	get := func(keys ...string) string {
+		for _, key := range keys {
+			v, ok := fields[key]
+			if !ok {
+				continue
+			}
+			var s string
+			if json.Unmarshal(v, &s) == nil {
+				if s = strings.TrimSpace(s); s != "" {
+					return s
+				}
+			}
+		}
+		return ""
+	}
+	return webhookRouting{
+		PropertyExternalID:    get("property_external_id", "external_property_id", "property_id", "propertyId", "PropertyExternalID"),
+		ReservationExternalID: get("reservation_external_id", "external_reservation_id", "reservation_id", "reservationId", "ReservationExternalID"),
+		GuestExternalID:       get("guest_external_id", "external_guest_id", "guest_id", "guestId", "GuestExternalID"),
+	}
+}
+
+func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, integrationID pgtype.UUID, ev pms.WebhookEvent, threadID string) (uuid.UUID, error) {
+	routing := webhookRoutingFromRaw(ev.Raw)
+	var propertyID, guestID, reservationID pgtype.UUID
+	if routing.ReservationExternalID != "" {
+		var rid, pid, gid uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT id, property_id, guest_id FROM reservations
+			WHERE tenant_id = $1 AND external_id = $2`, tenantID, routing.ReservationExternalID).Scan(&rid, &pid, &gid)
+		switch {
+		case err == nil:
+			reservationID = pgUUID(rid)
+			propertyID = pgUUID(pid)
+			guestID = pgUUID(gid)
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
+			return uuid.Nil, fmt.Errorf("workflow: find routed reservation: %w", err)
+		}
+	}
+	if !propertyID.Valid && routing.PropertyExternalID != "" {
+		var pid uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM properties
+			WHERE tenant_id = $1 AND external_id = $2`, tenantID, routing.PropertyExternalID).Scan(&pid)
+		switch {
+		case err == nil:
+			propertyID = pgUUID(pid)
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
+			return uuid.Nil, fmt.Errorf("workflow: find routed property: %w", err)
+		}
+	}
+	if !guestID.Valid && routing.GuestExternalID != "" {
+		var gid uuid.UUID
+		err := tx.QueryRow(ctx, `
+			SELECT id FROM guests
+			WHERE tenant_id = $1 AND external_id = $2`, tenantID, routing.GuestExternalID).Scan(&gid)
+		switch {
+		case err == nil:
+			guestID = pgUUID(gid)
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
+			return uuid.Nil, fmt.Errorf("workflow: find routed guest: %w", err)
+		}
+	}
+	if !propertyID.Valid && integrationID.Valid {
+		var pid uuid.UUID
 		err := tx.QueryRow(ctx, `
 			SELECT id FROM properties
 			WHERE tenant_id = $1 AND integration_id = $2
-			ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID, integrationID).Scan(&propertyID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID, integrationID).Scan(&pid)
+		switch {
+		case err == nil:
+			propertyID = pgUUID(pid)
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
 			return uuid.Nil, fmt.Errorf("workflow: find property: %w", err)
 		}
 	}
 	if !propertyID.Valid {
+		var pid uuid.UUID
 		err := tx.QueryRow(ctx, `
 			SELECT id FROM properties
 			WHERE tenant_id = $1
-			ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID).Scan(&propertyID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID).Scan(&pid)
+		switch {
+		case err == nil:
+			propertyID = pgUUID(pid)
+		case errors.Is(err, pgx.ErrNoRows):
+		default:
 			return uuid.Nil, fmt.Errorf("workflow: find property: %w", err)
 		}
 	}
-	channel := provider
+	channel := ev.Provider
 	if channel == "" {
 		channel = "mock"
 	}
 	var cid uuid.UUID
+	if threadID != "" {
+		err := tx.QueryRow(ctx, `
+			INSERT INTO conversations (tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'open')
+			ON CONFLICT (tenant_id, external_thread_id) DO NOTHING
+			RETURNING id`, tenantID, propertyID, guestID, reservationID, integrationID, threadID, channel).Scan(&cid)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = tx.QueryRow(ctx, `SELECT id FROM conversations WHERE tenant_id = $1 AND external_thread_id = $2`,
+				tenantID, threadID).Scan(&cid)
+			if err != nil {
+				return uuid.Nil, fmt.Errorf("workflow: select existing conversation: %w", err)
+			}
+			return cid, nil
+		}
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("workflow: create conversation: %w", err)
+		}
+		return cid, nil
+	}
 	err := tx.QueryRow(ctx, `
-		INSERT INTO conversations (tenant_id, property_id, integration_id, external_thread_id, channel, status)
-		VALUES ($1, $2, $3, NULLIF($4, ''), $5, 'open')
-		RETURNING id`, tenantID, propertyID, integrationID, threadID, channel).Scan(&cid)
+		INSERT INTO conversations (tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, status)
+		VALUES ($1, $2, $3, $4, $5, NULL, $6, 'open')
+		RETURNING id`, tenantID, propertyID, guestID, reservationID, integrationID, channel).Scan(&cid)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("workflow: create conversation: %w", err)
 	}
@@ -285,9 +389,7 @@ func (s *PGMessagingService) SimulateGuestMessage(ctx context.Context, tenantID,
 	if strings.TrimSpace(body) == "" {
 		return uuid.Nil, errors.New("workflow: simulate: body is empty")
 	}
-	if language == "" {
-		language = "en"
-	}
+	language = strings.TrimSpace(language)
 	externalID := "sim-" + uuid.NewString()
 	var msgID uuid.UUID
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
@@ -370,11 +472,6 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 		return fmt.Errorf("workflow: load trigger message: %w", err)
 	}
 
-	history, err := loadHistory(ctx, tx, job.TenantID, p.ConversationID)
-	if err != nil {
-		return err
-	}
-
 	autopilotEnabled := false
 	hostTone := ""
 	if propertyID.Valid {
@@ -404,7 +501,7 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 	if hostTone == "" {
 		hostTone = propCtx.HostTone
 	}
-	guestLanguage := triggerLanguage
+	guestLanguage := strings.TrimSpace(triggerLanguage)
 	if guestLanguage == "" {
 		guestLanguage = propCtx.GuestLanguage
 	}
@@ -415,19 +512,29 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 	if s.aiEngine == nil {
 		return queue.Permanent(errors.New("workflow: ai engine is nil"))
 	}
-	turnRes, err := s.aiEngine.RunTurn(ctx, ai.TurnRequest{
-		TenantID:         job.TenantID,
-		ConversationID:   p.ConversationID,
-		TriggerMessageID: triggerID,
-		GuestMessage:     triggerBody,
-		GuestLanguage:    guestLanguage,
-		HostTone:         hostTone,
-		History:          history,
-		Sandbox:          false,
-		Context:          propCtx,
-	})
+	turnRes, found, err := loadExistingTurnTx(ctx, tx, job.TenantID, p.ConversationID, triggerID)
 	if err != nil {
-		return fmt.Errorf("workflow: run ai turn: %w", err)
+		return err
+	}
+	if !found {
+		history, err := loadHistory(ctx, tx, job.TenantID, p.ConversationID, triggerID)
+		if err != nil {
+			return err
+		}
+		turnRes, err = s.aiEngine.RunTurn(ctx, ai.TurnRequest{
+			TenantID:         job.TenantID,
+			ConversationID:   p.ConversationID,
+			TriggerMessageID: triggerID,
+			GuestMessage:     triggerBody,
+			GuestLanguage:    guestLanguage,
+			HostTone:         hostTone,
+			History:          history,
+			Sandbox:          false,
+			Context:          propCtx,
+		})
+		if err != nil {
+			return fmt.Errorf("workflow: run ai turn: %w", err)
+		}
 	}
 
 	escalated := turnRes.Escalated || turnRes.Guardrail.Escalated
@@ -530,13 +637,45 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 	return nil
 }
 
-func loadHistory(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID) ([]ai.ChatMessage, error) {
+func loadExistingTurnTx(ctx context.Context, tx pgx.Tx, tenantID, conversationID, triggerID uuid.UUID) (ai.TurnResult, bool, error) {
+	var raw json.RawMessage
+	err := tx.QueryRow(ctx, `
+		SELECT response FROM ai_turns
+		WHERE tenant_id = $1 AND trigger_message_id = $2 AND conversation_id = $3 AND sandbox = false
+		ORDER BY created_at ASC, id ASC LIMIT 1`, tenantID, triggerID, conversationID).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ai.TurnResult{}, false, nil
+	}
+	if err != nil {
+		return ai.TurnResult{}, false, fmt.Errorf("workflow: load existing ai turn: %w", err)
+	}
+	var stored struct {
+		DraftBody          string             `json:"draft_body"`
+		Model              string             `json:"model"`
+		Guardrail          ai.GuardrailResult `json:"guardrail"`
+		Escalated          bool               `json:"escalated"`
+		EscalationCategory string             `json:"escalation_category"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return ai.TurnResult{}, false, fmt.Errorf("workflow: decode existing ai turn: %w", err)
+	}
+	return ai.TurnResult{
+		DraftBody:          stored.DraftBody,
+		Model:              stored.Model,
+		Guardrail:          stored.Guardrail,
+		Escalated:          stored.Escalated,
+		EscalationCategory: stored.EscalationCategory,
+		Response:           raw,
+	}, true, nil
+}
+
+func loadHistory(ctx context.Context, tx pgx.Tx, tenantID, conversationID, excludeMessageID uuid.UUID) ([]ai.ChatMessage, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT direction, author, body FROM (
 			SELECT direction, author, body, created_at, id FROM messages
-			WHERE tenant_id = $1 AND conversation_id = $2
+			WHERE tenant_id = $1 AND conversation_id = $2 AND id <> $3
 			ORDER BY created_at DESC, id DESC LIMIT 10
-		) recent ORDER BY created_at ASC, id ASC`, tenantID, conversationID)
+		) recent ORDER BY created_at ASC, id ASC`, tenantID, conversationID, excludeMessageID)
 	if err != nil {
 		return nil, fmt.Errorf("workflow: load history: %w", err)
 	}
@@ -600,14 +739,14 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 		providerName = "mock"
 	}
 	if s.registry == nil {
-		return queue.Permanent(errors.New("workflow: registry is nil"))
+		return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, errors.New("workflow: registry is nil"))
 	}
 	adapter, err := s.registry.Get(providerName)
 	if err != nil {
-		return queue.Permanent(fmt.Errorf("workflow: get adapter %q: %w", providerName, err))
+		return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, fmt.Errorf("workflow: get adapter %q: %w", providerName, err))
 	}
 	if adapter == nil {
-		return queue.Permanent(errors.New("workflow: adapter is nil"))
+		return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, errors.New("workflow: adapter is nil"))
 	}
 
 	sendKey := ""
@@ -638,7 +777,7 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 			return queue.Snooze(15 * time.Second)
 		}
 		if isPermanentSendError(err) {
-			return queue.Permanent(err)
+			return s.permanentSendFailure(ctx, job.TenantID, p.MessageID, err)
 		}
 		return err
 	}
@@ -668,31 +807,67 @@ func (s *PGMessagingService) HandleSendMessageJob(ctx context.Context, tx pgx.Tx
 	return nil
 }
 
-var statusCodeRe = regexp.MustCompile(`\b([1-5][0-9]{2})\b`)
+func (s *PGMessagingService) permanentSendFailure(ctx context.Context, tenantID, messageID uuid.UUID, cause error) error {
+	if s == nil || s.pool == nil {
+		return queue.Permanent(cause)
+	}
+	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := store.WithTenantTx(fctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		_, err := tx.Exec(fctx, `UPDATE messages SET status = 'failed'
+			WHERE tenant_id = $1 AND id = $2 AND status <> 'sent'`, tenantID, messageID)
+		return err
+	})
+	if err != nil {
+		return queue.Permanent(fmt.Errorf("%w (mark message failed: %v)", cause, err))
+	}
+	return queue.Permanent(cause)
+}
+
+var statusTextPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\b(?:http(?:\s+status)?(?:\s+code)?|status(?:\s+code)?)\s*[:=]?\s*([1-5][0-9]{2})\b`),
+	regexp.MustCompile(`(?i)(?:^|:\s+)([1-5][0-9]{2})\s+(?:bad request|unauthorized|payment required|forbidden|not found|method not allowed|not acceptable|request timeout|conflict|gone|payload too large|unsupported media type|range not satisfiable|expectation failed|unprocessable (?:content|entity)|too early|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway timeout)\b`),
+}
 
 type statusCoder interface{ StatusCode() int }
 type httpStatusCoder interface{ HTTPStatus() int }
 
 func statusCodeFromError(err error) int {
+	if err == nil {
+		return 0
+	}
 	var sc statusCoder
 	if errors.As(err, &sc) {
-		if code := sc.StatusCode(); code != 0 {
+		if code := sc.StatusCode(); code >= 100 && code <= 599 {
 			return code
 		}
 	}
 	var hc httpStatusCoder
 	if errors.As(err, &hc) {
-		if code := hc.HTTPStatus(); code != 0 {
+		if code := hc.HTTPStatus(); code >= 100 && code <= 599 {
 			return code
 		}
 	}
-	m := statusCodeRe.FindStringSubmatch(err.Error())
-	if len(m) == 2 {
+	s := err.Error()
+	for _, re := range statusTextPatterns {
+		m := re.FindStringSubmatch(s)
+		if len(m) != 2 {
+			continue
+		}
 		var code int
-		_, _ = fmt.Sscanf(m[1], "%d", &code)
-		return code
+		if _, err := fmt.Sscanf(m[1], "%d", &code); err == nil {
+			return code
+		}
 	}
 	return 0
+}
+
+func isTransientStatus(code int) bool {
+	switch code {
+	case 408, 425, 429:
+		return true
+	}
+	return false
 }
 
 func isRateLimitedError(err error) bool {
@@ -706,7 +881,7 @@ func isRateLimitedError(err error) bool {
 		return true
 	}
 	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "429") || strings.Contains(s, "rate limit") ||
+	return strings.Contains(s, "rate limit") ||
 		strings.Contains(s, "rate-limited") || strings.Contains(s, "too many requests")
 }
 
@@ -717,7 +892,13 @@ func isPermanentSendError(err error) bool {
 	if errors.Is(err, ErrPermanentSend) {
 		return true
 	}
+	if isRateLimitedError(err) {
+		return false
+	}
 	if code := statusCodeFromError(err); code >= 400 && code < 500 {
+		if isTransientStatus(code) {
+			return false
+		}
 		return true
 	}
 	s := strings.ToLower(err.Error())

@@ -57,7 +57,6 @@ type MockAdapter struct {
 	pageSize           int
 	sent               []SentRecord
 	byIdempotencyKey   map[string]SendMessageResponse
-	seq                int
 	transientRemaining int
 	transientErr       error
 	permanentErr       error
@@ -406,8 +405,7 @@ func (m *MockAdapter) SendMessage(ctx context.Context, req SendMessageRequest) (
 			return resp, nil
 		}
 	}
-	m.seq++
-	resp := SendMessageResponse{ExternalID: fmt.Sprintf("mock-msg-%d", m.seq)}
+	resp := SendMessageResponse{ExternalID: "mock-msg-" + uuid.NewString()}
 	sentAt := time.Now().UTC()
 	m.sent = append(m.sent, SentRecord{
 		TenantID:         req.TenantID,
@@ -552,7 +550,7 @@ func parseWebhookPayload(payload []byte) (WebhookEvent, error) {
 	if ev.Provider, err = optionalWebhookField(fields, MockProvider, "provider", "Provider"); err != nil {
 		return WebhookEvent{}, err
 	}
-	if ev.Language, err = optionalWebhookField(fields, "en", "language", "Language"); err != nil {
+	if ev.Language, err = optionalWebhookField(fields, "", "language", "Language"); err != nil {
 		return WebhookEvent{}, err
 	}
 	if ev.Author, err = optionalWebhookField(fields, "guest", "author", "Author"); err != nil {
@@ -614,9 +612,6 @@ func BuildWebhookPayload(ev WebhookEvent) ([]byte, error) {
 	}
 	if wire.Provider == "" {
 		wire.Provider = MockProvider
-	}
-	if wire.Language == "" {
-		wire.Language = "en"
 	}
 	if wire.Author == "" {
 		wire.Author = "guest"

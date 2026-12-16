@@ -26,6 +26,7 @@ var (
 
 type env struct {
 	ctx   context.Context
+	dsn   string
 	pool  *pgxpool.Pool
 	owner *pgxpool.Pool
 }
@@ -34,6 +35,7 @@ func setup(t *testing.T, e *env, owner storetest.Owner) {
 	t.Helper()
 	e.ctx = context.Background()
 	d := storetest.NewDB(t, owner)
+	e.dsn = d.OwnerURL
 	pool, err := store.NewPool(e.ctx, d.OwnerURL)
 	if err != nil {
 		t.Fatal(err)
@@ -370,6 +372,96 @@ func TestNewConsumerValidation(t *testing.T) {
 		}
 		if _, err := queue.NewConsumer(e.pool, queue.Config{Worker: "w", Lease: time.Millisecond}); err == nil {
 			t.Error("lease below minimum accepted")
+		}
+	})
+}
+
+func TestWaitCoversOutcomeCommit(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		if _, err := e.owner.Exec(e.ctx, `
+CREATE OR REPLACE FUNCTION queue_test_slow_done() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.status = 'done' THEN
+    PERFORM pg_sleep(0.3);
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS queue_test_slow_done ON jobs;
+CREATE TRIGGER queue_test_slow_done BEFORE UPDATE OF status ON jobs
+  FOR EACH ROW EXECUTE FUNCTION queue_test_slow_done();
+GRANT EXECUTE ON FUNCTION queue_test_slow_done() TO oryn_desk_app;`); err != nil {
+			t.Fatal(err)
+		}
+		id, _ := enqueue(t, e, tenantA, "sync.integration", "wait-commit")
+		c := newConsumer(t, e, nil)
+		handlerDone := make(chan struct{})
+		runDone := make(chan error, 1)
+		go func() {
+			_, err := c.RunOnce(e.ctx, "sync.integration", func(context.Context, pgx.Tx, queue.Job) error {
+				close(handlerDone)
+				return nil
+			})
+			runDone <- err
+		}()
+		select {
+		case <-handlerDone:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not run")
+		}
+		waitCtx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+		defer cancel()
+		if err := c.Wait(waitCtx); err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := jobState(t, e, tenantA, id); status != "done" {
+			t.Fatalf("Wait returned before completion committed: status=%q, want done", status)
+		}
+		if err := <-runDone; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestPoolMaxConnsFloorSupportsNestedWorkerTx(t *testing.T) {
+	eachEnv(t, func(t *testing.T, e env) {
+		sep := "?"
+		if strings.Contains(e.dsn, "?") {
+			sep = "&"
+		}
+		pool, err := store.NewPool(e.ctx, e.dsn+sep+"pool_max_conns=2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		if got := pool.Config().MaxConns; got < 10 {
+			t.Fatalf("pool MaxConns = %d, want floor >= 10", got)
+		}
+		ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+		defer cancel()
+		const workers = 3
+		var wg sync.WaitGroup
+		errCh := make(chan error, workers)
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errCh <- store.WithTenantTx(ctx, pool, tenantA, func(tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `SELECT pg_sleep(0.05)`); err != nil {
+						return err
+					}
+					return store.WithTenantTx(ctx, pool, tenantA, func(tx pgx.Tx) error {
+						_, err := tx.Exec(ctx, `SELECT 1`)
+						return err
+					})
+				})
+			}()
+		}
+		wg.Wait()
+		close(errCh)
+		for err := range errCh {
+			if err != nil {
+				t.Fatalf("nested worker transaction failed: %v", err)
+			}
 		}
 	})
 }

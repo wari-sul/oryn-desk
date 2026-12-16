@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -142,8 +143,15 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, s
 		}
 		go func(h queue.Handler) { errCh <- consumer.Consume(ctx, k, h) }(handler)
 	}
+	pollCtx, pollCancel := context.WithCancel(ctx)
+	defer pollCancel()
+	var pollWG sync.WaitGroup
 	if cfg.SyncPollInterval > 0 && svc.Sync != nil {
-		go runSyncPoll(ctx, svc.Sync, cfg.SyncPollInterval)
+		pollWG.Add(1)
+		go func() {
+			defer pollWG.Done()
+			runSyncPoll(pollCtx, svc.Sync, cfg.SyncPollInterval)
+		}()
 	}
 	var first error
 	for i := 0; i < len(events.JobKinds); i++ {
@@ -154,6 +162,8 @@ func runWorkerLoop(ctx context.Context, pool *pgxpool.Pool, cfg config.Config, s
 	waitCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = consumer.Wait(waitCtx)
+	pollCancel()
+	pollWG.Wait()
 	return first
 }
 
