@@ -41,13 +41,16 @@ type PMSReservation struct {
 }
 
 type PMSMessage struct {
-	ExternalID       string
-	ThreadExternalID string
-	Direction        string
-	Author           string
-	Body             string
-	Language         string
-	SentAt           time.Time
+	ExternalID            string
+	ThreadExternalID      string
+	Direction             string
+	Author                string
+	Body                  string
+	Language              string
+	SentAt                time.Time
+	PropertyExternalID    string
+	ReservationExternalID string
+	GuestExternalID       string
 }
 
 type SendMessageRequest struct {
@@ -64,15 +67,18 @@ type SendMessageResponse struct {
 }
 
 type WebhookEvent struct {
-	Type              string
-	Provider          string
-	ExternalAccountID string
-	ExternalThreadID  string
-	ExternalMessageID string
-	Body              string
-	Language          string
-	Author            string
-	Raw               json.RawMessage
+	Type                  string
+	Provider              string
+	ExternalAccountID     string
+	ExternalThreadID      string
+	ExternalMessageID     string
+	Body                  string
+	Language              string
+	Author                string
+	PropertyExternalID    string
+	ReservationExternalID string
+	GuestExternalID       string
+	Raw                   json.RawMessage
 }
 
 // PMSAdapter is implemented by Mock (L2) and later Hostaway.

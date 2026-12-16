@@ -224,6 +224,27 @@ type webhookRouting struct {
 	GuestExternalID       string
 }
 
+// webhookRoutingFromEvent prefers the parsed event fields and falls back to
+// raw payload keys for adapters that do not surface routing identifiers.
+func webhookRoutingFromEvent(ev pms.WebhookEvent) webhookRouting {
+	routing := webhookRouting{
+		PropertyExternalID:    strings.TrimSpace(ev.PropertyExternalID),
+		ReservationExternalID: strings.TrimSpace(ev.ReservationExternalID),
+		GuestExternalID:       strings.TrimSpace(ev.GuestExternalID),
+	}
+	raw := webhookRoutingFromRaw(ev.Raw)
+	if routing.PropertyExternalID == "" {
+		routing.PropertyExternalID = raw.PropertyExternalID
+	}
+	if routing.ReservationExternalID == "" {
+		routing.ReservationExternalID = raw.ReservationExternalID
+	}
+	if routing.GuestExternalID == "" {
+		routing.GuestExternalID = raw.GuestExternalID
+	}
+	return routing
+}
+
 func webhookRoutingFromRaw(raw json.RawMessage) webhookRouting {
 	if len(raw) == 0 {
 		return webhookRouting{}
@@ -255,7 +276,7 @@ func webhookRoutingFromRaw(raw json.RawMessage) webhookRouting {
 }
 
 func (s *PGMessagingService) createConversationTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, integrationID pgtype.UUID, ev pms.WebhookEvent, threadID string) (uuid.UUID, error) {
-	routing := webhookRoutingFromRaw(ev.Raw)
+	routing := webhookRoutingFromEvent(ev)
 	var propertyID, guestID, reservationID pgtype.UUID
 	if routing.ReservationExternalID != "" {
 		var rid, pid, gid uuid.UUID
@@ -473,16 +494,12 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 	}
 
 	autopilotEnabled := false
-	hostTone := ""
+	propertyTone := ""
 	if propertyID.Valid {
-		var tone string
 		err := tx.QueryRow(ctx, `SELECT autopilot_enabled, host_tone FROM properties WHERE tenant_id = $1 AND id = $2`,
-			job.TenantID, propertyID).Scan(&autopilotEnabled, &tone)
+			job.TenantID, propertyID).Scan(&autopilotEnabled, &propertyTone)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("workflow: load property: %w", err)
-		}
-		if err == nil {
-			hostTone = tone
 		}
 	}
 
@@ -498,8 +515,14 @@ func (s *PGMessagingService) HandleGenerateDraftJob(ctx context.Context, tx pgx.
 			return fmt.Errorf("workflow: assemble context: %w", err)
 		}
 	}
+	// A property tone overrides the tenant default; AssembleContext already
+	// resolves the tenant fallback when the property tone is empty.
+	hostTone := propCtx.HostTone
+	if propertyTone != "" {
+		hostTone = propertyTone
+	}
 	if hostTone == "" {
-		hostTone = propCtx.HostTone
+		hostTone = "warm_professional"
 	}
 	guestLanguage := strings.TrimSpace(triggerLanguage)
 	if guestLanguage == "" {

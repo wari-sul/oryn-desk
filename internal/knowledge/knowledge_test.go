@@ -3,8 +3,10 @@ package knowledge_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,11 +83,27 @@ func seedProperty(t *testing.T, e env, tenant uuid.UUID) uuid.UUID {
 			INSERT INTO properties (id, tenant_id, name, address, timezone, check_in_time, check_out_time,
 				pre_checkin_window_hours, host_tone, wifi_name, wifi_password, door_code, access_instructions)
 			VALUES ($1, $2, 'Sunny Loft', '1 Demo Street', 'Europe/London', '15:00', '11:00',
-				24, 'warm_professional', 'HomeWifi', 'wifi-secret-pass', '9876', 'Keypad on the left.')`,
+				24, '', 'HomeWifi', 'wifi-secret-pass', '9876', 'Keypad on the left.')`,
 			id, tenant)
 		return err
 	})
 	return id
+}
+
+func setTenantSettings(t *testing.T, e env, tenant uuid.UUID, settings string) {
+	t.Helper()
+	ownerScoped(t, e.ctx, e.owner, tenant, func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `UPDATE tenants SET settings = $2::jsonb WHERE id = $1`, tenant, settings)
+		return err
+	})
+}
+
+func setPropertyTone(t *testing.T, e env, tenant, property uuid.UUID, tone string) {
+	t.Helper()
+	ownerScoped(t, e.ctx, e.owner, tenant, func(tx pgx.Tx) error {
+		_, err := tx.Exec(e.ctx, `UPDATE properties SET host_tone = $2 WHERE tenant_id = $1 AND id = $3`, tenant, tone, property)
+		return err
+	})
 }
 
 func seedGuest(t *testing.T, e env, tenant uuid.UUID) uuid.UUID {
@@ -329,6 +347,77 @@ func TestSandboxAccessDetails(t *testing.T) {
 		}
 		if _, err := e.svc.SandboxAccessDetails(e.ctx, tenantB, prop); err == nil {
 			t.Fatal("tenant B SandboxAccessDetails on tenant A property succeeded, want error")
+		}
+	})
+}
+
+func TestAssembleContextHostTonePrecedence(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenant(t, e, tenantA, "a")
+		prop := seedProperty(t, e, tenantA)
+
+		assembleTone := func() string {
+			t.Helper()
+			pc, err := e.svc.AssembleContext(e.ctx, tenantA, prop, nil, time.Now())
+			if err != nil {
+				t.Fatalf("AssembleContext: %v", err)
+			}
+			return pc.HostTone
+		}
+
+		if got := assembleTone(); got != "warm_professional" {
+			t.Errorf("no tenant setting: tone = %q, want warm_professional", got)
+		}
+		setTenantSettings(t, e, tenantA, `{"host_tone":"concise_friendly"}`)
+		if got := assembleTone(); got != "concise_friendly" {
+			t.Errorf("tenant default: tone = %q, want concise_friendly", got)
+		}
+		setPropertyTone(t, e, tenantA, prop, "luxury_concierge")
+		if got := assembleTone(); got != "luxury_concierge" {
+			t.Errorf("property override: tone = %q, want luxury_concierge", got)
+		}
+		setPropertyTone(t, e, tenantA, prop, "")
+		if got := assembleTone(); got != "concise_friendly" {
+			t.Errorf("empty property tone: tone = %q, want tenant concise_friendly", got)
+		}
+		setTenantSettings(t, e, tenantA, `{}`)
+		if got := assembleTone(); got != "warm_professional" {
+			t.Errorf("empty tenant setting: tone = %q, want warm_professional", got)
+		}
+	})
+}
+
+func TestConcurrentUpsertsKeepSingleRowPerSource(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenant(t, e, tenantA, "a")
+		prop := seedProperty(t, e, tenantA)
+		const writers = 8
+		var wg sync.WaitGroup
+		errs := make(chan error, writers)
+		for i := range writers {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				errs <- e.svc.UpsertForm(e.ctx, tenantA, prop,
+					json.RawMessage(fmt.Sprintf(`{"writer":%d}`, i)), fmt.Sprintf("writer %d", i))
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("concurrent UpsertForm: %v", err)
+			}
+		}
+		bundle, err := e.svc.GetBundle(e.ctx, tenantA, prop)
+		if err != nil {
+			t.Fatalf("GetBundle: %v", err)
+		}
+		if len(bundle.Items) != 1 {
+			t.Fatalf("bundle items after concurrent upserts = %d, want 1: %+v", len(bundle.Items), bundle.Items)
+		}
+		if bundle.Items[0].Source != "form" {
+			t.Fatalf("bundle source = %q, want form", bundle.Items[0].Source)
 		}
 	})
 }

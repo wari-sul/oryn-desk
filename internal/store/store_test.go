@@ -172,6 +172,138 @@ func TestMigrateIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestMigration0002HostToneAndKnowledgeDedupe(t *testing.T) {
+	for _, o := range storetest.Owners() {
+		t.Run(string(o), func(t *testing.T) {
+			ctx := context.Background()
+			d := storetest.NewDBAt(t, o, 1)
+			owner, err := pgx.Connect(ctx, d.OwnerURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer owner.Close(ctx)
+
+			tenant := uuid.New()
+			inheritProp, overrideProp := uuid.New(), uuid.New()
+			keepKnowledge, extraKnowledge, otherSource := uuid.New(), uuid.New(), uuid.New()
+			err = pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+				if err := store.ScopeTenant(ctx, tx, tenant); err != nil {
+					return err
+				}
+				stmts := []struct {
+					sql  string
+					args []any
+				}{
+					{`INSERT INTO tenants (id, name, slug) VALUES ($1, 'Tone Tenant', $2)`, []any{tenant, "tone-" + tenant.String()[:8]}},
+					{`INSERT INTO properties (id, tenant_id, name) VALUES ($1, $2, 'Inherit')`, []any{inheritProp, tenant}},
+					{`INSERT INTO properties (id, tenant_id, name, host_tone) VALUES ($1, $2, 'Override', 'luxury_concierge')`, []any{overrideProp, tenant}},
+					{`INSERT INTO property_knowledge (id, tenant_id, property_id, source, created_at) VALUES ($1, $2, $3, 'form', now() - interval '2 hours')`, []any{keepKnowledge, tenant, inheritProp}},
+					{`INSERT INTO property_knowledge (id, tenant_id, property_id, source, created_at) VALUES ($1, $2, $3, 'form', now() - interval '1 hour')`, []any{extraKnowledge, tenant, inheritProp}},
+					{`INSERT INTO property_knowledge (id, tenant_id, property_id, source, created_at) VALUES ($1, $2, $3, 'free_text', now())`, []any{otherSource, tenant, inheritProp}},
+				}
+				for _, st := range stmts {
+					if _, err := tx.Exec(ctx, st.sql, st.args...); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("prepare v1 data: %v", err)
+			}
+
+			if err := storetest.MigrateTo(ctx, d.OwnerURL, 2); err != nil {
+				t.Fatalf("migrate up: %v", err)
+			}
+			ownerScoped(t, ctx, owner, tenant, func(tx pgx.Tx) error {
+				if n := count(t, ctx, tx, `SELECT count(*) FROM property_knowledge WHERE property_id = $1 AND source = 'form'`, inheritProp); n != 1 {
+					t.Errorf("form rows = %d, want 1 after dedupe", n)
+				}
+				var kept uuid.UUID
+				if err := tx.QueryRow(ctx, `SELECT id FROM property_knowledge WHERE property_id = $1 AND source = 'form'`, inheritProp).Scan(&kept); err != nil {
+					return err
+				}
+				if kept != keepKnowledge {
+					t.Errorf("kept knowledge = %s, want oldest %s", kept, keepKnowledge)
+				}
+				if n := count(t, ctx, tx, `SELECT count(*) FROM property_knowledge`); n != 2 {
+					t.Errorf("knowledge rows = %d, want 2 (form kept + free_text)", n)
+				}
+				var inherited, override string
+				if err := tx.QueryRow(ctx, `SELECT host_tone FROM properties WHERE id = $1`, inheritProp).Scan(&inherited); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(ctx, `SELECT host_tone FROM properties WHERE id = $1`, overrideProp).Scan(&override); err != nil {
+					return err
+				}
+				if inherited != "" {
+					t.Errorf("legacy default host_tone = %q, want empty (inherit)", inherited)
+				}
+				if override != "luxury_concierge" {
+					t.Errorf("explicit host_tone = %q, want luxury_concierge", override)
+				}
+				fresh := uuid.New()
+				if _, err := tx.Exec(ctx, `INSERT INTO properties (id, tenant_id, name) VALUES ($1, $2, 'Fresh')`, fresh, tenant); err != nil {
+					return err
+				}
+				var freshTone string
+				if err := tx.QueryRow(ctx, `SELECT host_tone FROM properties WHERE id = $1`, fresh).Scan(&freshTone); err != nil {
+					return err
+				}
+				if freshTone != "" {
+					t.Errorf("new property host_tone = %q, want empty (inherit)", freshTone)
+				}
+				return nil
+			})
+
+			// The unique constraint rejects a duplicate row.
+			err = pgx.BeginFunc(ctx, owner, func(tx pgx.Tx) error {
+				if err := store.ScopeTenant(ctx, tx, tenant); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `INSERT INTO property_knowledge (tenant_id, property_id, source) VALUES ($1, $2, 'form')`, tenant, inheritProp)
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "property_knowledge_tenant_property_source_key") {
+				t.Fatalf("duplicate insert err = %v, want unique violation", err)
+			}
+
+			// Down restores the old default and drops the constraint.
+			if err := storetest.MigrateTo(ctx, d.OwnerURL, 1); err != nil {
+				t.Fatalf("migrate down: %v", err)
+			}
+			ownerScoped(t, ctx, owner, tenant, func(tx pgx.Tx) error {
+				fresh := uuid.New()
+				if _, err := tx.Exec(ctx, `INSERT INTO properties (id, tenant_id, name) VALUES ($1, $2, 'Down')`, fresh, tenant); err != nil {
+					return err
+				}
+				var tone string
+				if err := tx.QueryRow(ctx, `SELECT host_tone FROM properties WHERE id = $1`, fresh).Scan(&tone); err != nil {
+					return err
+				}
+				if tone != "warm_professional" {
+					t.Errorf("down default host_tone = %q, want warm_professional", tone)
+				}
+				if _, err := tx.Exec(ctx, `INSERT INTO property_knowledge (tenant_id, property_id, source) VALUES ($1, $2, 'form')`, tenant, inheritProp); err != nil {
+					t.Errorf("duplicate insert after down: %v, want allowed", err)
+				}
+				return nil
+			})
+
+			// Up again dedupes the row inserted after the down migration.
+			if _, err := store.Migrate(ctx, d.OwnerURL); err != nil {
+				t.Fatalf("migrate up again: %v", err)
+			}
+			ownerScoped(t, ctx, owner, tenant, func(tx pgx.Tx) error {
+				if n := count(t, ctx, tx, `SELECT count(*) FROM property_knowledge WHERE property_id = $1 AND source = 'form'`, inheritProp); n != 1 {
+					t.Errorf("form rows after re-up = %d, want 1", n)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 func TestConcurrentFirstMigrations(t *testing.T) {
 	for _, o := range storetest.Owners() {
 		for i := range 4 {
@@ -666,7 +798,7 @@ func TestSeedIsIdempotent(t *testing.T) {
 		}
 		if p1.ExternalID == nil || *p1.ExternalID != "prop-1" || p1.Name != "Sunny Loft" ||
 			p1.Address != "120 Harbor Walk, Apt 4B" || p1.CheckInTime != "15:00" || p1.CheckOutTime != "11:00" ||
-			p1.PreCheckinWindowHours != 24 || p1.AutopilotEnabled || p1.HostTone != "warm_professional" ||
+			p1.PreCheckinWindowHours != 24 || p1.AutopilotEnabled || p1.HostTone != "" ||
 			p1.WifiName != "Harborlight-4B" || p1.WifiPassword != "surf-wave-94" || p1.DoorCode != "4829#" ||
 			p1.AccessInstructions != "Enter 4829# on the Schlage keypad to the right of door 4B." {
 			t.Errorf("property 1 = %+v", p1)

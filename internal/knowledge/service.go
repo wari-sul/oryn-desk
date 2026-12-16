@@ -74,48 +74,35 @@ func (s *PGService) ImportFromPMS(ctx context.Context, tenantID, propertyID uuid
 	return s.upsert(ctx, tenantID, propertyID, "pms_import", "", fields, "")
 }
 
-// property_knowledge has no unique key on (tenant, property, source), so
-// upsert is select-then-update-or-insert inside the tenant transaction.
+// upsert is one atomic INSERT ... ON CONFLICT keyed by the
+// (tenant, property, source) unique constraint, so concurrent writers cannot
+// create duplicate rows. Per-source semantics match the old select-then-write:
+// form replaces title and fields, free_text replaces title and free text, and
+// pms_import replaces fields only.
 func (s *PGService) upsert(ctx context.Context, tenantID, propertyID uuid.UUID, source, title string, fields json.RawMessage, freeText string) error {
 	fieldsJSON := "{}"
 	if len(fields) > 0 {
 		fieldsJSON = string(fields)
 	}
+	insertFields, insertFreeText := "{}", ""
+	if source != "free_text" {
+		insertFields = fieldsJSON
+	}
+	if source == "free_text" {
+		insertFreeText = freeText
+	}
 	return store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
-		var existing uuid.UUID
-		err := tx.QueryRow(ctx, `
-			SELECT id FROM property_knowledge
-			WHERE tenant_id = $1 AND property_id = $2 AND source = $3
-			ORDER BY created_at, id LIMIT 1`, tenantID, propertyID, source).Scan(&existing)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("knowledge: find %s row: %w", source, err)
-		}
-		if err == nil {
-			var execErr error
-			switch source {
-			case "form":
-				_, execErr = tx.Exec(ctx, `UPDATE property_knowledge SET title = $1, fields = $2::jsonb, updated_at = now() WHERE id = $3`, title, fieldsJSON, existing)
-			case "free_text":
-				_, execErr = tx.Exec(ctx, `UPDATE property_knowledge SET title = $1, free_text = $2, updated_at = now() WHERE id = $3`, title, freeText, existing)
-			default:
-				_, execErr = tx.Exec(ctx, `UPDATE property_knowledge SET fields = $1::jsonb, updated_at = now() WHERE id = $2`, fieldsJSON, existing)
-			}
-			if execErr != nil {
-				return fmt.Errorf("knowledge: update %s row: %w", source, execErr)
-			}
-			return nil
-		}
-		insertFields, insertFreeText := "{}", ""
-		if source != "free_text" {
-			insertFields = fieldsJSON
-		}
-		if source == "free_text" {
-			insertFreeText = freeText
-		}
-		if _, err := tx.Exec(ctx, `
+		_, err := tx.Exec(ctx, `
 			INSERT INTO property_knowledge (tenant_id, property_id, source, title, fields, free_text)
-			VALUES ($1, $2, $3, $4, $5::jsonb, $6)`, tenantID, propertyID, source, title, insertFields, insertFreeText); err != nil {
-			return fmt.Errorf("knowledge: insert %s row: %w", source, err)
+			VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+			ON CONFLICT (tenant_id, property_id, source) DO UPDATE SET
+				title = CASE WHEN EXCLUDED.source = 'pms_import' THEN property_knowledge.title ELSE EXCLUDED.title END,
+				fields = CASE WHEN EXCLUDED.source = 'free_text' THEN property_knowledge.fields ELSE EXCLUDED.fields END,
+				free_text = CASE WHEN EXCLUDED.source = 'free_text' THEN EXCLUDED.free_text ELSE property_knowledge.free_text END,
+				updated_at = now()`,
+			tenantID, propertyID, source, title, insertFields, insertFreeText)
+		if err != nil {
+			return fmt.Errorf("knowledge: upsert %s row: %w", source, err)
 		}
 		return nil
 	})
@@ -131,11 +118,16 @@ func (s *PGService) AssembleContext(ctx context.Context, tenantID, propertyID uu
 		checkIn, checkOut                      *time.Time
 	)
 	err := store.WithTenantTx(ctx, s.pool, tenantID, func(tx pgx.Tx) error {
+		// A property host_tone overrides the tenant default; an empty
+		// property tone (the column default) inherits tenants.settings.
 		err := tx.QueryRow(ctx, `
-			SELECT name, address, timezone, check_in_time, check_out_time,
-			       pre_checkin_window_hours, host_tone,
-			       wifi_name, wifi_password, door_code, access_instructions
-			FROM properties WHERE tenant_id = $1 AND id = $2`, tenantID, propertyID).
+			SELECT p.name, p.address, p.timezone, p.check_in_time, p.check_out_time,
+			       p.pre_checkin_window_hours,
+			       COALESCE(NULLIF(p.host_tone, ''), NULLIF(t.settings->>'host_tone', ''), 'warm_professional'),
+			       p.wifi_name, p.wifi_password, p.door_code, p.access_instructions
+			FROM properties p
+			JOIN tenants t ON t.id = p.tenant_id
+			WHERE p.tenant_id = $1 AND p.id = $2`, tenantID, propertyID).
 			Scan(&pc.PropertyName, &pc.PropertyAddress, &pc.Timezone, &pc.CheckInTime, &pc.CheckOutTime,
 				&windowHours, &pc.HostTone, &wifiName, &wifiPassword, &doorCode, &inst)
 		if err != nil {
