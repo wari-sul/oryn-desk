@@ -25,7 +25,7 @@ func templateFuncMap() template.FuncMap {
 		"priorityBadgeClass": priorityBadgeClass,
 		"actionTime":         actionTime,
 		"channelLabel":       channelLabel,
-		"auditTarget":        auditTarget,
+		"auditTargetEntry":   auditTargetEntry,
 	}
 }
 
@@ -243,16 +243,22 @@ func channelLabel(channel string) string {
 	}
 }
 
-// auditTarget renders one audit entry target: a precomputed readable label
-// when the settings page resolved one, otherwise the kind of thing from
-// the action, never a bare UUID.
-func auditTarget(target string, labels map[string]string) string {
+// auditTargetEntry renders one audit entry target: a precomputed readable
+// label when the settings page resolved one, otherwise the kind of thing
+// from the action, never a bare UUID.
+func auditTargetEntry(entry workflow.AuditEntryView, labels map[string]string) string {
 	if labels != nil {
-		if label, ok := labels[target]; ok && strings.TrimSpace(label) != "" {
+		if label, ok := labels[entry.ID.String()]; ok && strings.TrimSpace(label) != "" {
 			return label
 		}
 	}
-	if target == "" {
+	return auditKindLabel(entry.Action, entry.Target)
+}
+
+// auditKindLabel falls back to the kind of thing when no readable label
+// was resolved.
+func auditKindLabel(action, target string) string {
+	if strings.TrimSpace(target) == "" {
 		return "-"
 	}
 	if looksLikeUUID(target) {
