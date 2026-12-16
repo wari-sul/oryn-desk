@@ -1537,7 +1537,19 @@ func TestActionItemsPropertyTimezone(t *testing.T) {
 	if strings.Contains(body, "Jun 15, 12:00 UTC") {
 		t.Fatalf("item time must not render as bare UTC")
 	}
-	if !strings.Contains(body, "Vrbo") {
-		t.Fatalf("item channel badge missing")
+}
+
+func TestDashboardActionChannelBadges(t *testing.T) {
+	h := newPropsHarness(t)
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "example.com"
+	req.AddCookie(&http.Cookie{Name: "oryn_desk_session", Value: "owner-session"})
+	rec := httptest.NewRecorder()
+	h.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("dashboard = %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Vrbo") {
+		t.Fatalf("dashboard open action items must show the channel badge")
 	}
 }

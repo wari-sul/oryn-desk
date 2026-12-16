@@ -269,7 +269,7 @@ func (s *Server) guestThreadFeed(w http.ResponseWriter, r *http.Request) (workfl
 			guestHeaders(w)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"simulation unavailable"}` + "\n"))
+			_, _ = w.Write([]byte(`{"error":"that code is not valid"}` + "\n"))
 			return workflow.TestThread{}, "", false
 		}
 		s.writeInternalError(w, r, "web: load guest feed", err)
