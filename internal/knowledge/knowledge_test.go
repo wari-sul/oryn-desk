@@ -421,3 +421,43 @@ func TestConcurrentUpsertsKeepSingleRowPerSource(t *testing.T) {
 		}
 	})
 }
+
+func TestAssembleContextChannelFromReservationAndConversation(t *testing.T) {
+	eachOwner(t, func(t *testing.T, e env) {
+		seedTenant(t, e, tenantA, "chan")
+		prop := seedProperty(t, e, tenantA)
+		guest := seedGuest(t, e, tenantA)
+		now := time.Now().UTC()
+		res := seedReservation(t, e, tenantA, prop, guest, "confirmed", now.Add(2*time.Hour), now.Add(48*time.Hour))
+		ownerScoped(t, e.ctx, e.owner, tenantA, func(tx pgx.Tx) error {
+			_, err := tx.Exec(e.ctx, `UPDATE reservations SET source = 'Airbnb' WHERE tenant_id = $1 AND id = $2`, tenantA, res)
+			return err
+		})
+		pc, err := e.svc.AssembleContext(e.ctx, tenantA, prop, &res, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pc.Channel != "airbnb" {
+			t.Fatalf("channel from reservation = %q, want airbnb", pc.Channel)
+		}
+		// Access rules are unchanged: channel does not grant access.
+		if pc.AccessEligible != true || pc.DoorCode != "9876" {
+			t.Fatalf("eligible inside window = %v code=%q, want true/9876", pc.AccessEligible, pc.DoorCode)
+		}
+		conv := uuid.New()
+		ownerScoped(t, e.ctx, e.owner, tenantA, func(tx pgx.Tx) error {
+			_, err := tx.Exec(e.ctx, `
+				INSERT INTO conversations (id, tenant_id, property_id, guest_id, reservation_id, external_thread_id, channel, status)
+				VALUES ($1, $2, $3, $4, $5, $6, 'booking', 'open')`,
+				conv, tenantA, prop, guest, res, "thread-"+conv.String())
+			return err
+		})
+		pc, err = e.svc.AssembleContext(e.ctx, tenantA, prop, &res, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pc.Channel != "booking" {
+			t.Fatalf("channel from conversation = %q, want booking", pc.Channel)
+		}
+	})
+}

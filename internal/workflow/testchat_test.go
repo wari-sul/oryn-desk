@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -98,11 +99,12 @@ func TestTestChatFullFlowDraftApproveSend(t *testing.T) {
 	msgEachOwner(t, func(t *testing.T, e env) {
 		seedTestUser(t, e, msgTenantA)
 		s := seedGraph(t, e, msgTenantA, "a", seedOpts{})
+		execTenant(t, e, msgTenantA, `UPDATE properties SET timezone = 'America/New_York' WHERE id = $1`, s.property)
 		chat := workflow.NewTestChatService(e.pool)
 		svc := newRealMessagingSvc(e)
 		now := time.Now().UTC()
 		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "Test Guest", GuestPhone: "+1-555-010-1234",
+			PropertyID: s.property, GuestName: "Test Guest", GuestPhone: "+1-555-010-1234", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 		})
 		if err != nil {
@@ -110,6 +112,25 @@ func TestTestChatFullFlowDraftApproveSend(t *testing.T) {
 		}
 		if created.Token == "" || created.ConversationID == uuid.Nil {
 			t.Fatalf("created = %+v", created)
+		}
+		if !regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$`).MatchString(created.Token) {
+			t.Fatalf("access code = %q, want Crockford XXXX-XXXX-XXXX", created.Token)
+		}
+		var reservationSource, conversationChannel string
+		var inAppOnly bool
+		err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(e.ctx, `SELECT source FROM reservations WHERE id = $1`, created.ReservationID).Scan(&reservationSource); err != nil {
+				return err
+			}
+			return tx.QueryRow(e.ctx, `SELECT channel, in_app_only FROM conversations WHERE id = $1`, created.ConversationID).
+				Scan(&conversationChannel, &inAppOnly)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reservationSource != "airbnb" || conversationChannel != "airbnb" || !inAppOnly {
+			t.Fatalf("booking channel = reservation %q conversation %q in_app_only %v, want airbnb/airbnb/true",
+				reservationSource, conversationChannel, inAppOnly)
 		}
 		// Only the hash is stored.
 		var storedHash string
@@ -123,8 +144,17 @@ func TestTestChatFullFlowDraftApproveSend(t *testing.T) {
 		if storedHash != hex.EncodeToString(sum[:]) {
 			t.Errorf("stored hash = %q, want sha256 of token", storedHash)
 		}
+		// Lowercase, spaces, and dashes are normalized for lookup.
+		typedCode := "  " + strings.ToLower(created.Token) + "  "
+		noDashes := strings.ReplaceAll(created.Token, "-", "")
+		spaced := strings.ReplaceAll(created.Token, "-", " ")
+		for _, variant := range []string{created.Token, typedCode, noDashes, spaced} {
+			if thread, err := chat.ListTestThread(e.ctx, variant); err != nil || thread.ConversationID != created.ConversationID {
+				t.Fatalf("ListTestThread(%q) = %+v, err %v", variant, thread, err)
+			}
+		}
 		// Guest post -> draft job -> draft exists.
-		if _, err := chat.PostGuestMessage(e.ctx, created.Token, "What time is check-in?", "en"); err != nil {
+		if _, err := chat.PostGuestMessage(e.ctx, strings.ToLower(created.Token), "What time is check-in?", "en"); err != nil {
 			t.Fatalf("PostGuestMessage: %v", err)
 		}
 		runJob(t, e, msgTenantA, events.JobGenerateDraft, svc.HandleGenerateDraftJob)
@@ -136,6 +166,9 @@ func TestTestChatFullFlowDraftApproveSend(t *testing.T) {
 		thread, err := chat.ListTestThread(e.ctx, created.Token)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if thread.Channel != "airbnb" || thread.Timezone != "America/New_York" {
+			t.Fatalf("thread channel=%q timezone=%q, want airbnb and America/New_York", thread.Channel, thread.Timezone)
 		}
 		if len(thread.Messages) != 1 || thread.Messages[0].Direction != "inbound" {
 			t.Fatalf("thread before send = %+v, want inbound only", thread.Messages)
@@ -179,7 +212,7 @@ func TestTestChatManualAndEditedRepliesReachSent(t *testing.T) {
 		reply := workflow.NewReplyService(e.pool)
 		now := time.Now().UTC()
 		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "Test Guest",
+			PropertyID: s.property, GuestName: "Test Guest", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "inquiry",
 		})
 		if err != nil {
@@ -231,7 +264,7 @@ func TestTestChatExpiryLimitsAndIsolation(t *testing.T) {
 		now := time.Now().UTC()
 		mk := func(tenant, property uuid.UUID) workflow.CreatedTestBooking {
 			created, err := chat.CreateTestBooking(e.ctx, tenant, testChatUser, workflow.CreateTestBookingInput{
-				PropertyID: property, GuestName: "G",
+				PropertyID: property, GuestName: "G", Channel: "airbnb",
 				CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 			})
 			if err != nil {
@@ -268,7 +301,7 @@ func TestTestChatExpiryLimitsAndIsolation(t *testing.T) {
 			t.Errorf("tenant B links = %v, %d, want empty", err, len(linksB))
 		}
 		if _, err := chat.CreateTestBooking(e.ctx, msgTenantB, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "G",
+			PropertyID: s.property, GuestName: "G", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 		}); !errors.Is(err, workflow.ErrNotFound) {
 			t.Errorf("tenant B booking on A property err = %v, want ErrNotFound", err)
@@ -277,10 +310,41 @@ func TestTestChatExpiryLimitsAndIsolation(t *testing.T) {
 		_ = mk(msgTenantB, sB.property)
 		// Validation of the booking itself.
 		if _, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "G", Status: "pending",
+			PropertyID: s.property, GuestName: "G", Status: "pending", Channel: "airbnb",
 			CheckIn: now, CheckOut: now.Add(time.Hour),
 		}); !errors.Is(err, workflow.ErrValidation) {
 			t.Errorf("bad status err = %v, want ErrValidation", err)
+		}
+		for _, badChannel := range []string{"", "hostaway", "twitter"} {
+			if _, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
+				PropertyID: s.property, GuestName: "G", Status: "confirmed", Channel: badChannel,
+				CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour),
+			}); !errors.Is(err, workflow.ErrValidation) {
+				t.Errorf("channel %q err = %v, want ErrValidation", badChannel, err)
+			}
+		}
+		for _, ch := range []string{"airbnb", "booking", "vrbo", "marriott", "expedia", "direct"} {
+			created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
+				PropertyID: s.property, GuestName: "Channel Guest", Status: "confirmed", Channel: ch,
+				CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour),
+			})
+			if err != nil {
+				t.Fatalf("channel %q: %v", ch, err)
+			}
+			var source, convChannel string
+			var inAppOnly bool
+			err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+				if err := tx.QueryRow(e.ctx, `SELECT source FROM reservations WHERE id = $1`, created.ReservationID).Scan(&source); err != nil {
+					return err
+				}
+				return tx.QueryRow(e.ctx, `SELECT channel, in_app_only FROM conversations WHERE id = $1`, created.ConversationID).Scan(&convChannel, &inAppOnly)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if source != ch || convChannel != ch || !inAppOnly {
+				t.Errorf("channel %q stored as reservation=%q conversation=%q in_app_only=%v", ch, source, convChannel, inAppOnly)
+			}
 		}
 	})
 }
@@ -294,7 +358,7 @@ func TestAIRepliesDisabledStillEscalates(t *testing.T) {
 		svc := newRealMessagingSvc(e)
 		now := time.Now().UTC()
 		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "G",
+			PropertyID: s.property, GuestName: "G", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 		})
 		if err != nil {
@@ -339,7 +403,7 @@ func TestPhoneLast4MissingPhoneCreatesOneActionItem(t *testing.T) {
 		svc := newRealMessagingSvc(e)
 		now := time.Now().UTC()
 		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "G", GuestPhone: "",
+			PropertyID: s.property, GuestName: "G", GuestPhone: "", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 		})
 		if err != nil {
@@ -382,7 +446,7 @@ func TestArchivedPropertyHiddenNoDraftNoSend(t *testing.T) {
 		reply := workflow.NewReplyService(e.pool)
 		now := time.Now().UTC()
 		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "G",
+			PropertyID: s.property, GuestName: "G", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 		})
 		if err != nil {
@@ -432,7 +496,7 @@ func TestTestChatLanguageFallsBackToBookingGuest(t *testing.T) {
 		chat := workflow.NewTestChatService(e.pool)
 		now := time.Now().UTC()
 		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
-			PropertyID: s.property, GuestName: "Invitada", Language: "es",
+			PropertyID: s.property, GuestName: "Invitada", Language: "es", Channel: "airbnb",
 			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
 		})
 		if err != nil {
@@ -463,6 +527,111 @@ func TestTestChatLanguageFallsBackToBookingGuest(t *testing.T) {
 		}
 		if got := messageLanguage(msgID); got != "fr" {
 			t.Errorf("explicit-language post stored %q, want fr", got)
+		}
+	})
+}
+
+func TestTestChatChannelReachesAIContextAndThread(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		seedTestUser(t, e, msgTenantA)
+		s := seedGraph(t, e, msgTenantA, "chan", seedOpts{})
+		chat := workflow.NewTestChatService(e.pool)
+		now := time.Now().UTC()
+		created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
+			PropertyID: s.property, GuestName: "Channel Guest", Channel: "vrbo",
+			CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := chat.PostGuestMessage(e.ctx, created.Token, "What is the cancellation policy?", "en"); err != nil {
+			t.Fatal(err)
+		}
+		engine := &fakeAI{result: safeTurn("The host will confirm.")}
+		svc := workflow.NewMessagingService(e.pool,
+			fakeRegistry{adapters: map[string]pms.PMSAdapter{"mock": &fakeAdapter{}}},
+			knowledge.NewService(e.pool), &fakeSync{}, engine, "mock-secret")
+		runJob(t, e, msgTenantA, events.JobGenerateDraft, svc.HandleGenerateDraftJob)
+		calls := engine.recorded()
+		if len(calls) != 1 {
+			t.Fatalf("AI calls = %d, want 1", len(calls))
+		}
+		if calls[0].Context.Channel != "vrbo" {
+			t.Errorf("AI context channel = %q, want vrbo", calls[0].Context.Channel)
+		}
+		thread, err := chat.ListTestThread(e.ctx, created.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if thread.Channel != "vrbo" {
+			t.Errorf("thread channel = %q, want vrbo", thread.Channel)
+		}
+	})
+}
+
+func TestInAppOnlyNeverCallsExternalProvider(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		seedTestUser(t, e, msgTenantA)
+		s := seedGraph(t, e, msgTenantA, "inapp", seedOpts{withIntegration: true})
+		chat := workflow.NewTestChatService(e.pool)
+		reply := workflow.NewReplyService(e.pool)
+		adapter := &fakeAdapter{}
+		svc := workflow.NewMessagingService(e.pool,
+			fakeRegistry{adapters: map[string]pms.PMSAdapter{"mock": adapter}},
+			knowledge.NewService(e.pool), &fakeSync{}, &fakeAI{result: safeTurn("hi")}, "mock-secret")
+		now := time.Now().UTC()
+		for _, ch := range []string{"airbnb", "booking", "vrbo", "marriott", "expedia", "direct"} {
+			created, err := chat.CreateTestBooking(e.ctx, msgTenantA, testChatUser, workflow.CreateTestBookingInput{
+				PropertyID: s.property, GuestName: "In App Guest", Channel: ch,
+				CheckIn: now.Add(time.Hour), CheckOut: now.Add(48 * time.Hour), Status: "confirmed",
+			})
+			if err != nil {
+				t.Fatalf("channel %q: %v", ch, err)
+			}
+			// Link an active integration too: the explicit marker must win
+			// over both the channel value and any provider binding.
+			execTenant(t, e, msgTenantA, `UPDATE conversations SET integration_id = $2 WHERE id = $1`, created.ConversationID, s.integration)
+			if _, err := chat.PostGuestMessage(e.ctx, created.Token, "Hi", "en"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reply.SendManualReply(e.ctx, msgTenantA, created.ConversationID, testChatUser, "Hello in app", "en"); err != nil {
+				t.Fatal(err)
+			}
+			runJob(t, e, msgTenantA, events.JobSendMessage, svc.HandleSendMessageJob)
+			if calls := adapter.calls(); len(calls) != 0 {
+				t.Fatalf("channel %q called external provider %d times", ch, len(calls))
+			}
+			var status string
+			err = store.WithTenantTx(e.ctx, e.pool, msgTenantA, func(tx pgx.Tx) error {
+				return tx.QueryRow(e.ctx, `SELECT status FROM messages WHERE conversation_id = $1 AND direction = 'outbound' ORDER BY created_at DESC LIMIT 1`,
+					created.ConversationID).Scan(&status)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status != "sent" {
+				t.Errorf("channel %q outbound status = %q, want sent", ch, status)
+			}
+		}
+	})
+}
+
+func TestTestChatChannelValueIsNotTheDeliveryMarker(t *testing.T) {
+	msgEachOwner(t, func(t *testing.T, e env) {
+		seedTestUser(t, e, msgTenantA)
+		s := seedGraph(t, e, msgTenantA, "legacy", seedOpts{withIntegration: true, withConversation: true})
+		execTenant(t, e, msgTenantA, `UPDATE conversations SET channel = 'testchat', in_app_only = false WHERE id = $1`, s.conversation)
+		adapter := &fakeAdapter{}
+		svc := workflow.NewMessagingService(e.pool,
+			fakeRegistry{adapters: map[string]pms.PMSAdapter{"mock": adapter}},
+			knowledge.NewService(e.pool), &fakeSync{}, &fakeAI{result: safeTurn("hi")}, "mock-secret")
+		reply := workflow.NewReplyService(e.pool)
+		if _, err := reply.SendManualReply(e.ctx, msgTenantA, s.conversation, testChatUser, "External hello", "en"); err != nil {
+			t.Fatal(err)
+		}
+		runJob(t, e, msgTenantA, events.JobSendMessage, svc.HandleSendMessageJob)
+		if calls := adapter.calls(); len(calls) != 1 {
+			t.Fatalf("external sends = %d, want 1 for a non-in-app conversation even with channel testchat", len(calls))
 		}
 	})
 }
