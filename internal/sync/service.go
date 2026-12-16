@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/wari-sul/oryn-desk/internal/channels"
 	"github.com/wari-sul/oryn-desk/internal/events"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/pms"
@@ -167,6 +168,42 @@ func validReservationStatus(s string) bool {
 	return false
 }
 
+func reservationChannelTx(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, reservationID pgtype.UUID) (string, error) {
+	if !reservationID.Valid {
+		return "", nil
+	}
+	var source string
+	err := tx.QueryRow(ctx, `
+		SELECT source FROM reservations WHERE tenant_id = $1 AND id = $2`,
+		tenantID, uuidFromPG(reservationID)).Scan(&source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("sync: load reservation channel: %w", err)
+	}
+	return channels.Normalize(source), nil
+}
+
+func conversationChannelTx(ctx context.Context, tx pgx.Tx, tenantID, conversationID uuid.UUID) (string, error) {
+	var source string
+	err := tx.QueryRow(ctx, `
+		SELECT r.source FROM conversations c
+		JOIN reservations r ON r.tenant_id = c.tenant_id AND r.id = c.reservation_id
+		WHERE c.tenant_id = $1 AND c.id = $2`, tenantID, conversationID).Scan(&source)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("sync: load conversation channel: %w", err)
+	}
+	return channels.Normalize(source), nil
+}
+
+func uuidFromPG(p pgtype.UUID) uuid.UUID {
+	return uuid.UUID(p.Bytes)
+}
+
 func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID uuid.UUID) (SyncReport, error) {
 	report := SyncReport{IntegrationID: integrationID}
 
@@ -294,6 +331,7 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 			if currency == "" {
 				currency = "USD"
 			}
+			source := channels.Normalize(r.Source)
 			guestCount := r.GuestCount
 			if guestCount <= 0 {
 				guestCount = 1
@@ -330,7 +368,7 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 					guest_count = EXCLUDED.guest_count,
 					raw = EXCLUDED.raw,
 					updated_at = now()`, tenantID, propertyDBID, guestDBID, r.ExternalID, r.Status,
-				timePtr(r.CheckIn), timePtr(r.CheckOut), r.Source, amount, currency, guestCount, jsonOrEmpty(r.Raw)); err != nil {
+				timePtr(r.CheckIn), timePtr(r.CheckOut), source, amount, currency, guestCount, jsonOrEmpty(r.Raw)); err != nil {
 				return fmt.Errorf("sync: upsert reservation %q: %w", r.ExternalID, err)
 			}
 			report.Reservations++
@@ -379,12 +417,18 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 					if rerr != nil {
 						return rerr
 					}
+					channelName := provider
+					if routed, rerr := reservationChannelTx(ctx, tx, tenantID, routing.reservationID); rerr != nil {
+						return rerr
+					} else if routed != "" {
+						channelName = routed
+					}
 					if err := tx.QueryRow(ctx, `
 						INSERT INTO conversations (tenant_id, property_id, guest_id, reservation_id, integration_id, external_thread_id, channel, last_message_at)
 						VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 						ON CONFLICT (tenant_id, external_thread_id) DO NOTHING
 						RETURNING id`, tenantID, routing.propertyID, routing.guestID, routing.reservationID,
-						integrationID, m.ThreadExternalID, provider, timePtr(m.SentAt)).Scan(&convID); err != nil {
+						integrationID, m.ThreadExternalID, channelName, timePtr(m.SentAt)).Scan(&convID); err != nil {
 						if !errors.Is(err, pgx.ErrNoRows) {
 							return fmt.Errorf("sync: create conversation %q: %w", m.ThreadExternalID, err)
 						}
@@ -397,6 +441,15 @@ func (s *PGService) SyncIntegration(ctx context.Context, tenantID, integrationID
 					}
 				}
 				conversations[m.ThreadExternalID] = convID
+			}
+			if channelName, cerr := conversationChannelTx(ctx, tx, tenantID, convID); cerr != nil {
+				return cerr
+			} else if channelName != "" {
+				if _, err := tx.Exec(ctx, `
+					UPDATE conversations SET channel = $3
+					WHERE tenant_id = $1 AND id = $2 AND channel <> $3`, tenantID, convID, channelName); err != nil {
+					return fmt.Errorf("sync: update conversation channel %q: %w", m.ThreadExternalID, err)
+				}
 			}
 			lang := m.Language
 			if lang == "" {

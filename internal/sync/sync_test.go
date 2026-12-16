@@ -434,6 +434,18 @@ func TestSyncMockAdapterRoutesThreadsAndEnqueuesDrafts(t *testing.T) {
 		if prop, guest, res := conversationRouting(t, e, tenantA, "thread-2"); prop != "prop-2" || guest != "guest-2" || res != "res-2" {
 			t.Errorf("thread-2 routing = %s/%s/%s, want prop-2/guest-2/res-2", prop, guest, res)
 		}
+		for thread, want := range map[string]string{"thread-1": "airbnb", "thread-2": "booking"} {
+			var channel string
+			err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+				return tx.QueryRow(e.ctx, `SELECT channel FROM conversations WHERE tenant_id = $1 AND external_thread_id = $2`, tenantA, thread).Scan(&channel)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if channel != want {
+				t.Errorf("mock adapter conversation %s channel = %q, want %q", thread, channel, want)
+			}
+		}
 		keys := draftDedupeKeys(t, e, tenantA)
 		if len(keys) != 2 {
 			t.Fatalf("draft jobs = %v, want 2 for the inbound guest messages", keys)
@@ -441,6 +453,48 @@ func TestSyncMockAdapterRoutesThreadsAndEnqueuesDrafts(t *testing.T) {
 		for _, key := range keys {
 			if !strings.HasPrefix(key, "draft:") {
 				t.Errorf("draft dedupe key = %q, want draft:<message id>", key)
+			}
+		}
+	})
+}
+
+func TestSyncCarriesMeaningfulChannelFromReservationSource(t *testing.T) {
+	adapter := fixtureAdapter()
+	adapter.reservations[0].Source = " Airbnb "
+	adapter.reservations[1].Source = "Booking.com"
+	adapter.reservations[2].Source = "Direct"
+	adapter.messages[2].PropertyExternalID = "prop-2"
+	adapter.messages[2].ReservationExternalID = "res-2"
+	adapter.messages[2].GuestExternalID = "guest-2"
+	eachOwner(t, adapter, func(t *testing.T, e env) {
+		integrationID := seedIntegration(t, e, tenantA, "a", "active")
+		if _, err := e.svc.SyncIntegration(e.ctx, tenantA, integrationID); err != nil {
+			t.Fatalf("SyncIntegration: %v", err)
+		}
+		wantSources := map[string]string{"res-1": "airbnb", "res-2": "booking", "res-3": "direct"}
+		for ext, want := range wantSources {
+			var source string
+			err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+				return tx.QueryRow(e.ctx, `SELECT source FROM reservations WHERE tenant_id = $1 AND external_id = $2`, tenantA, ext).Scan(&source)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if source != want {
+				t.Errorf("reservation %s source = %q, want %q", ext, source, want)
+			}
+		}
+		wantChannels := map[string]string{"thread-1": "airbnb", "thread-2": "booking"}
+		for thread, want := range wantChannels {
+			var channel string
+			err := store.WithTenantTx(e.ctx, e.pool, tenantA, func(tx pgx.Tx) error {
+				return tx.QueryRow(e.ctx, `SELECT channel FROM conversations WHERE tenant_id = $1 AND external_thread_id = $2`, tenantA, thread).Scan(&channel)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if channel != want {
+				t.Errorf("conversation %s channel = %q, want %q", thread, channel, want)
 			}
 		}
 	})

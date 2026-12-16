@@ -54,6 +54,7 @@ type PropertyContext struct {
 	Currency           string
 	HostTone           string
 	Timezone           string
+	Channel            string
 	CheckInTime        string
 	CheckOutTime       string
 	Knowledge          KnowledgeBundle

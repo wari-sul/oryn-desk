@@ -255,6 +255,10 @@ func TestMockAdapterFixturesAndPagination(t *testing.T) {
 	if reservations[0].PropertyExternalID != "prop-1" || reservations[0].GuestExternalID != "guest-1" {
 		t.Fatalf("res-1 links = %+v", reservations[0])
 	}
+	if reservations[0].Source != "airbnb" || reservations[1].Source != "booking" || reservations[2].Source != "direct" {
+		t.Fatalf("reservation sources = %q %q %q, want meaningful channels",
+			reservations[0].Source, reservations[1].Source, reservations[2].Source)
+	}
 
 	messages, messagePages := collectPages(t, func(cursor map[string]any) ([]PMSMessage, map[string]any, error) {
 		return adapter.FetchMessages(ctx, cursor)
