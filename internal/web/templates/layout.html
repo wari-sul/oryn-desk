@@ -37,7 +37,7 @@ try{var okey="oryn-theme";var otheme=localStorage.getItem(okey);if(!otheme){othe
           <div class="fw-bold text-truncate">{{.Principal.TenantName}}</div>
           <div class="text-secondary small text-truncate">{{.Principal.TenantSlug}}</div>
           <div class="mt-1"><span class="badge bg-primary-lt">{{.Principal.Role}}</span></div>
-          {{if .Memberships}}
+          {{if gt (len .Memberships) 1}}
           <form method="post" action="/switch-tenant" class="mt-2">
             <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
             <label class="form-label small" for="tenant-switch">Workspace</label>
