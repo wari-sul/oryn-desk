@@ -10,6 +10,7 @@ import (
 	"github.com/wari-sul/oryn-desk/internal/config"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
 	"github.com/wari-sul/oryn-desk/internal/pms"
+	"github.com/wari-sul/oryn-desk/internal/properties"
 	syncsvc "github.com/wari-sul/oryn-desk/internal/sync"
 	"github.com/wari-sul/oryn-desk/internal/web"
 	"github.com/wari-sul/oryn-desk/internal/workflow"
@@ -50,10 +51,14 @@ func buildServices(pool *pgxpool.Pool, cfg config.Config) (appServices, error) {
 	engine := ai.NewEngine(pool, provider, model)
 
 	messaging := workflow.NewMessagingService(pool, registry, knowledgeSvc, syncSvc, engine, cfg.MockWebhookSecret)
+	propsSvc := properties.NewService(pool)
 	deps := web.Deps{
 		Config:    cfg,
 		Pool:      pool,
 		Auth:      web.NewDBAuthService(pool, 0),
+		Props:     propsSvc,
+		Sections:  knowledgeSvc,
+		TestChat:  workflow.NewTestChatService(pool),
 		PMS:       registry,
 		Knowledge: knowledgeSvc,
 		Sync:      syncSvc,

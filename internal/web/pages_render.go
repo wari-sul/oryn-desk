@@ -5,6 +5,7 @@ import (
 	"html/template"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/wari-sul/oryn-desk/internal/ai"
 	"github.com/wari-sul/oryn-desk/internal/knowledge"
@@ -41,6 +42,21 @@ type dashboardData struct {
 	KnowledgeItems  []knowledge.StructuredKnowledge
 	FreeText        string
 
+	// Properties UI: time zone picker, knowledge sections, import preview,
+	// one-time test booking link, test links per conversation, and the
+	// still-missing setup checklist.
+	Timezones     []string
+	Sections      []knowledge.Section
+	Missing       []string
+	ImportPreview *importPreview
+	ImportError   string
+	TestBooking   *testBookingResult
+	TestLinks     []workflow.TestLinkView
+
+	// ActionTimezones maps action item IDs to their property time zone
+	// so item times render in the property zone, never bare UTC (#30).
+	ActionTimezones map[string]string
+
 	Actions  []workflow.ActionItemView
 	OpenOnly bool
 	Filter   string
@@ -72,6 +88,20 @@ type sandboxInputView struct {
 	Language      string
 	HostTone      string
 	PreCheckin    bool
+}
+
+// importPreview is one parsed markdown import awaiting the host's pick.
+type importPreview struct {
+	Filename string
+	Raw      string
+	Sections []knowledge.ParsedSection
+}
+
+// testBookingResult is the one-time private guest link for a test booking.
+type testBookingResult struct {
+	URL       string
+	Status    string
+	ExpiresAt time.Time
 }
 
 // Memberships lets layout.html render on the legacy pageData path (login/home).

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 
 	"github.com/wari-sul/oryn-desk/internal/workflow"
 )
@@ -19,8 +20,10 @@ func (s *Server) loggerOrDefault() *slog.Logger {
 
 // logInternalError records only static operation context plus method and
 // path. Request bodies, query strings, and form values are never logged.
+// Guest link tokens live in the URL path, so the /t/ prefix is logged with
+// the secret redacted.
 func (s *Server) logInternalError(r *http.Request, op string, err error) {
-	attrs := []any{"method", r.Method, "path", r.URL.Path}
+	attrs := []any{"method", r.Method, "path", sanitizedPath(r.URL.Path)}
 	if err != nil {
 		attrs = append(attrs, "err", err)
 	}
@@ -37,8 +40,24 @@ func (s *Server) logPanic(r *http.Request, value any) {
 		"panic", fmt.Sprint(value),
 		"stack", string(debug.Stack()),
 		"method", r.Method,
-		"path", r.URL.Path,
+		"path", sanitizedPath(r.URL.Path),
 	)
+}
+
+// sanitizedPath redacts the guest link token: the token is a path segment
+// secret, so it must never reach logs or metric labels.
+func sanitizedPath(path string) string {
+	if path == "/t" || path == "/t/" {
+		return "/t/[redacted]"
+	}
+	if strings.HasPrefix(path, "/t/") {
+		rest := strings.TrimPrefix(path, "/t/")
+		if i := strings.Index(rest, "/"); i >= 0 {
+			return "/t/[redacted]" + rest[i:]
+		}
+		return "/t/[redacted]"
+	}
+	return path
 }
 
 // writeActionError maps expected workflow sentinels to client statuses and
