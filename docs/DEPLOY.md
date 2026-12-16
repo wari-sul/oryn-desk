@@ -69,7 +69,14 @@ Key variables:
 - `MOCK_WEBHOOK_SECRET`: shared secret for signed mock webhooks on staging.
 - `PMS_CREDENTIAL_KEY`: encryption key for stored PMS credentials.
 - `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`: OpenAI-compatible provider
-  settings. An empty `LLM_API_KEY` selects the deterministic fake provider.
+  settings. The DeepSeek defaults are `https://api.deepseek.com` and
+  `deepseek-flash`. An empty `LLM_API_KEY` selects the deterministic fake
+  provider.
+- `LLM_THINKING` (`enabled` or `disabled`, optional) and
+  `LLM_REASONING_EFFORT` (`low`, `high`, or `max`, optional): DeepSeek
+  thinking-mode controls. DeepSeek defaults to thinking enabled at `high`
+  effort when both are unset. In thinking mode with tools, the provider
+  passes `reasoning_content` back on subsequent tool rounds.
 
 ## Deploy steps
 

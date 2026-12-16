@@ -71,7 +71,12 @@ func (e *AIEngine) RunTurn(ctx context.Context, req TurnRequest) (TurnResult, er
 			reply = resp.Content
 			break
 		}
-		assistantMsg := ChatMessage{Role: "assistant", Content: resp.Content, ToolCalls: resp.ToolCalls}
+		assistantMsg := ChatMessage{
+			Role:             "assistant",
+			Content:          resp.Content,
+			ReasoningContent: resp.ReasoningContent,
+			ToolCalls:        resp.ToolCalls,
+		}
 		messages = append(messages, assistantMsg)
 		for _, call := range resp.ToolCalls {
 			executedCalls = append(executedCalls, call)
