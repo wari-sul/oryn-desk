@@ -32,8 +32,12 @@ func TestAssembleContextRedactsKnowledgeSecretsWhenIneligible(t *testing.T) {
 		confirmed := seedReservation(t, e, tenantA, prop, guest, "confirmed", checkIn, checkOut)
 
 		bundleText := func(pc knowledge.PropertyContext) string {
-			raw, _ := json.Marshal(pc.Knowledge)
-			return string(raw) + pc.HouseRules
+			// Content only: random IDs and timestamps can contain the digits.
+			out := pc.HouseRules
+			for _, it := range pc.Knowledge.Items {
+				out += "\n" + it.Title + "\n" + string(it.Fields) + "\n" + it.FreeText
+			}
+			return out
 		}
 
 		ineligible, err := e.svc.AssembleContext(ctx, tenantA, prop, &inquiry, checkIn)
