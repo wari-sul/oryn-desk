@@ -84,6 +84,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
     logging: *logging
     # No host ports: Postgres is reachable only inside this network.
 
@@ -114,6 +115,7 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
     stop_grace_period: 90s
     logging: *logging
     # Attach the public domain to this component in Coolify; Coolify manages
@@ -132,6 +134,7 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
     stop_grace_period: 90s
     logging: *logging
 

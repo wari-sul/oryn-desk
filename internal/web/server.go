@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -41,6 +42,7 @@ type Server struct {
 
 	loginLimiter *loginLimiter
 	loginSem     chan struct{}
+	logger       *slog.Logger
 }
 
 // Deps carries the server dependencies. Optional services default to stubs.
@@ -60,6 +62,7 @@ type Deps struct {
 	Autopilot workflow.AutopilotService
 	Audit     workflow.AuditService
 	Inbox     workflow.InboxService
+	Logger    *slog.Logger
 }
 
 func NewServer(d Deps) (*Server, error) {
@@ -103,6 +106,10 @@ func NewServer(d Deps) (*Server, error) {
 	if d.Inbox == nil {
 		d.Inbox = workflow.StubInbox{}
 	}
+	logger := d.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	s := &Server{
 		cfg: d.Config, pool: d.Pool, registry: d.Registry, auth: d.Auth,
 		pms: d.PMS, knowledge: d.Knowledge, sync: d.Sync, ai: d.AI,
@@ -110,6 +117,7 @@ func NewServer(d Deps) (*Server, error) {
 		autopilot: d.Autopilot, audit: d.Audit, inbox: d.Inbox, tmpl: tmpl,
 		loginLimiter: newLoginLimiter(),
 		loginSem:     make(chan struct{}, loginSemaphoreSize),
+		logger:       logger,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.healthz)
@@ -202,7 +210,8 @@ func securityHeadersMiddleware(next http.Handler) http.Handler {
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if recover() != nil {
+			if rec := recover(); rec != nil {
+				s.logPanic(r, rec)
 				http.Error(w, "internal error", http.StatusInternalServerError)
 			}
 		}()

@@ -81,7 +81,7 @@ func (s *Server) HandleSwitchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s == nil || s.auth == nil {
-		writeText(w, http.StatusInternalServerError, "internal error\n")
+		s.writeInternalError(w, r, "web: switch tenant", errors.New("web: auth service unavailable"))
 		return
 	}
 	c, err := r.Cookie(sessionCookie)
@@ -109,7 +109,7 @@ func (s *Server) HandleSwitchTenant(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, ErrInvalidSession):
 			writeUnauthenticated(w, r)
 		default:
-			writeText(w, http.StatusInternalServerError, "internal error\n")
+			s.writeInternalError(w, r, "web: switch tenant", err)
 		}
 		return
 	}

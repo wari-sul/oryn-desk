@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -27,8 +28,8 @@ const (
 )
 
 // loginLimiter tracks failed logins per email and per client IP in a
-// fixed window. Keys are derived from the email and the TCP peer address
-// only: forwarded headers are not trusted.
+// fixed window. The client IP comes from the last valid X-Forwarded-For
+// entry only when the immediate peer is a private or loopback proxy.
 type loginLimiter struct {
 	mu          sync.Mutex
 	byEmail     map[string]*loginBucket
@@ -124,15 +125,37 @@ func emailKey(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// clientIP derives the rate-limit key from the TCP peer address. It
-// deliberately ignores X-Forwarded-For and similar headers, which are
-// client-controlled unless a trusted proxy strips them.
+func isProxyPeer(host string) bool {
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsPrivate() || addr.IsLoopback()
+}
+
+// clientIP keys per-IP limiting on the last valid X-Forwarded-For hop when
+// the immediate peer is a private or loopback proxy. Public peers are never
+// allowed to spoof via X-Forwarded-For.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil && host != "" {
+	if err != nil || host == "" {
+		host = strings.TrimSpace(r.RemoteAddr)
+	}
+	if !isProxyPeer(host) {
 		return host
 	}
-	return strings.TrimSpace(r.RemoteAddr)
+	headers := r.Header.Values("X-Forwarded-For")
+	for h := len(headers) - 1; h >= 0; h-- {
+		parts := strings.Split(headers[h], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			addr, err := netip.ParseAddr(strings.TrimSpace(parts[i]))
+			if err == nil {
+				return addr.Unmap().String()
+			}
+		}
+	}
+	return host
 }
 
 // limitBody wraps POST form handlers with a bounded request body.

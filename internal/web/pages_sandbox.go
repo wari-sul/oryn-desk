@@ -155,7 +155,7 @@ func (s *Server) sandboxRun(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.ai.RunTurn(r.Context(), req)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: sandbox turn", err)
 		return
 	}
 	data := s.sandboxData(r, p)
@@ -243,7 +243,7 @@ func (s *Server) sandboxEval(w http.ResponseWriter, r *http.Request) {
 	}
 	results, err := s.ai.RunEval(r.Context(), ai.DefaultEvalCases())
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: sandbox eval", err)
 		return
 	}
 	data := s.sandboxData(r, p)

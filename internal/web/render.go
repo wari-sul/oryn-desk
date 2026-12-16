@@ -2,6 +2,7 @@ package web
 
 import (
 	"embed"
+	"fmt"
 	"html/template"
 	"net/http"
 )
@@ -50,11 +51,11 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, dat
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	t := s.tmpl[name]
 	if t == nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render page", fmt.Errorf("template %q not found", name))
 		return
 	}
 	if err := t.ExecuteTemplate(w, name, data); err != nil {
-		http.Error(w, "template error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: render page", err)
 	}
 }
 

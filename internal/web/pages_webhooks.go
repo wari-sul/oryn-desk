@@ -39,7 +39,7 @@ func (s *Server) handleMockWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := s.messaging.HandleWebhook(r.Context(), "mock", sig, body)
 	if err != nil {
-		writeWebhookError(w, err)
+		s.writeWebhookError(w, r, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -54,7 +54,7 @@ func (s *Server) handleMockWebhook(w http.ResponseWriter, r *http.Request) {
 // writeWebhookError maps sentinel errors to client statuses without
 // echoing payloads. Unknown and inactive integrations share one 404
 // response so the endpoint does not reveal which accounts exist.
-func writeWebhookError(w http.ResponseWriter, err error) {
+func (s *Server) writeWebhookError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, pms.ErrInvalidWebhookPayload):
 		http.Error(w, "invalid payload", http.StatusBadRequest)
@@ -67,6 +67,6 @@ func writeWebhookError(w http.ResponseWriter, err error) {
 		errors.Is(err, pms.ErrUnknownProvider):
 		writeText(w, http.StatusNotFound, "not found\n")
 	default:
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: mock pms webhook", err)
 	}
 }

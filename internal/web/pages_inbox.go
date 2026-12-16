@@ -110,6 +110,10 @@ func (s *Server) refreshInboxData(r *http.Request, p *Principal, convID uuid.UUI
 }
 
 func (s *Server) inboxSimulate(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.MockPMSEnabled {
+		writeText(w, http.StatusNotFound, "not found\n")
+		return
+	}
 	p := s.requirePrincipal(w, r)
 	if p == nil {
 		return
@@ -132,7 +136,7 @@ func (s *Server) inboxSimulate(w http.ResponseWriter, r *http.Request) {
 	}
 	lang := validLanguage(r.FormValue("language"))
 	if _, err := s.messaging.SimulateGuestMessage(r.Context(), p.TenantID, id, body, lang); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: simulate guest message", err)
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
@@ -144,7 +148,7 @@ func (s *Server) inboxSimulate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireDraftInConversation(w http.ResponseWriter, r *http.Request, p *Principal, convID, draftID uuid.UUID) bool {
 	drafts, err := s.drafts.ListDrafts(r.Context(), p.TenantID, convID)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeInternalError(w, r, "web: list drafts", err)
 		return false
 	}
 	for _, d := range drafts {
@@ -181,7 +185,7 @@ func (s *Server) inboxDraftEdit(w http.ResponseWriter, r *http.Request) {
 		body = strings.TrimSpace(r.FormValue("draft_body"))
 	}
 	if err := s.drafts.UpdateDraftBody(r.Context(), p.TenantID, draftID, p.UserID, body); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: update draft body", err)
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
@@ -205,7 +209,7 @@ func (s *Server) inboxDraftApprove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.drafts.ApproveAndEnqueueSend(r.Context(), p.TenantID, draftID, p.UserID); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: approve draft", err)
 		return
 	}
 	data := s.refreshInboxData(r, p, id)
@@ -229,7 +233,7 @@ func (s *Server) inboxDraftReject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.drafts.RejectDraft(r.Context(), p.TenantID, draftID, p.UserID); err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: reject draft", err)
 		return
 	}
 	data := s.refreshInboxData(r, p, id)

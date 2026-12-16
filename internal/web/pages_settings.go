@@ -154,7 +154,7 @@ func (s *Server) settingsSync(w http.ResponseWriter, r *http.Request) {
 	}
 	report, err := s.sync.SyncIntegration(r.Context(), p.TenantID, integrationID)
 	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
+		s.writeActionError(w, r, "web: sync integration", err)
 		return
 	}
 	data := dashboardData{Title: "Settings", Principal: p, HostTone: s.tenantTone(r.Context(), p.TenantID), SyncReport: &report, Message: "Sync complete."}
@@ -190,7 +190,7 @@ func (s *Server) settingsTone(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		if err != nil {
-			http.Error(w, "internal error", http.StatusInternalServerError)
+			s.writeInternalError(w, r, "web: update host tone", err)
 			return
 		}
 	}
